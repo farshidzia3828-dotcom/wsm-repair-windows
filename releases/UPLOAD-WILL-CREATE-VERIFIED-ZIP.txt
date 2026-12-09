@@ -1,0 +1,1 @@
+The verified release ZIP is created only after all Windows and Azure gates pass.
