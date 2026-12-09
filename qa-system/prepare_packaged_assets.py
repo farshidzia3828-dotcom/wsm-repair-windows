@@ -17,6 +17,6 @@ def main():
  if not icon.is_file():raise SystemExit('dist/icon-192.png is missing')
  copy(icon,a.dist/'favicon.ico','wsm-app/dist/icon-192.png','wsm-app/dist/favicon.ico')
  passed=bool(rows) and all(r['bytes']>0 and r['identical'] for r in rows)
- report={'passed':passed,'asset_count':len(rows),'assets':rows};a.output.parent.mkdir(parents=True,exist_ok=True);a.output.write_text(json.dumps(report,indent=2)+'\n')
+ report={'passed':passed,'asset_count':len(rows),'assets':rows};a.output.parent.mkdir(parents=True,exist_ok=True);a.output.write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
  print(json.dumps({'passed':passed,'asset_count':len(rows)}));return 0 if passed else 1
 if __name__=='__main__':raise SystemExit(main())

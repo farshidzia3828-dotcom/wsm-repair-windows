@@ -5,7 +5,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 class Server(socketserver.ThreadingMixIn,http.server.HTTPServer):daemon_threads=True
 def main():
- ap=argparse.ArgumentParser();ap.add_argument('--project',type=Path,required=True);ap.add_argument('--output',type=Path,required=True);a=ap.parse_args();dist=a.project/'wsm-app/dist';production_csp=json.loads((a.project/'src-tauri/tauri.conf.json').read_text())['app']['security']['csp'];csp=production_csp.replace("connect-src 'self'", "connect-src 'self' https://offline-api.test")
+ ap=argparse.ArgumentParser();ap.add_argument('--project',type=Path,required=True);ap.add_argument('--output',type=Path,required=True);a=ap.parse_args();dist=a.project/'wsm-app/dist';production_csp=json.loads((a.project/'src-tauri/tauri.conf.json').read_text(encoding='utf-8-sig'))['app']['security']['csp'];csp=production_csp.replace("connect-src 'self'", "connect-src 'self' https://offline-api.test")
  class Handler(http.server.SimpleHTTPRequestHandler):
   def __init__(self,*x,**k):super().__init__(*x,directory=str(dist),**k)
   def end_headers(self):self.send_header('Content-Security-Policy',csp);super().end_headers()
@@ -27,5 +27,5 @@ def main():
    ctx.route('**/*',route);page=ctx.new_page();page.on('pageerror',lambda e:errors.append(str(e)));page.goto(origin+'/index.html',wait_until='domcontentloaded',timeout=30000);page.wait_for_timeout(3000)
    body=page.locator('body').inner_text()[:500];scenario={'name':'production-assets-with-offline-mock-api','passed':bool(body.strip()) and len(api_calls)>0,'body_nonempty':bool(body.strip()),'api_mock_calls':api_calls,'external_requests_blocked':blocked,'page_errors':errors};browser.close()
  finally:server.shutdown()
- report={'passed':scenario['passed'],'network_blocked':True,'scenarios_passed':1 if scenario['passed'] else 0,'scenarios_failed':0 if scenario['passed'] else 1,'mock_scope':'Playwright routing only; production files unchanged','scenario':scenario};a.output.parent.mkdir(parents=True,exist_ok=True);a.output.write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n');print(json.dumps({'passed':report['passed'],'api_calls':len(api_calls),'blocked_external':len(blocked),'page_errors':len(errors)}));return 0 if report['passed'] else 1
+ report={'passed':scenario['passed'],'network_blocked':True,'scenarios_passed':1 if scenario['passed'] else 0,'scenarios_failed':0 if scenario['passed'] else 1,'mock_scope':'Playwright routing only; production files unchanged','scenario':scenario};a.output.parent.mkdir(parents=True,exist_ok=True);a.output.write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n',encoding='utf-8');print(json.dumps({'passed':report['passed'],'api_calls':len(api_calls),'blocked_external':len(blocked),'page_errors':len(errors)}));return 0 if report['passed'] else 1
 if __name__=='__main__':raise SystemExit(main())
