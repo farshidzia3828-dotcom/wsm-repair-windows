@@ -1,0 +1,509 @@
+name: Final Windows Tauri Release Gates
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  EVIDENCE: ${{ github.workspace }}\parity-evidence
+  PLUGIN: ${{ github.workspace }}\source68\wp-store-manager
+  BUILD_ROOT: ${{ runner.temp }}\wsm-build\wp-store-manager
+
+jobs:
+  windows-gates:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install evidence tooling
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.57.0 pillow==11.3.0 scikit-image==0.25.2 pyyaml==6.0.3
+          python -m playwright install chromium
+
+      - name: Audit workflow and scenario contracts
+        run: |
+          if (Test-Path parity-evidence) { Remove-Item parity-evidence -Recurse -Force }
+          New-Item -ItemType Directory -Force parity-evidence | Out-Null
+          python qa-system/record_python_toolchain.py --output parity-evidence/python-toolchain.json --freeze-output parity-evidence/python-freeze.txt
+          python qa-system/validate_final_gate_workflow.py .github/workflows/final-windows-gates.yml --output parity-evidence/workflow-contract-audit.json
+          python qa-system/validate_gate23_scenario_manifest.py qa-system/gate23-scenarios.json --output parity-evidence/gate23-scenario-contract.json
+          python qa-system/validate_azure_clean_vm_orchestrator.py qa-system/run_azure_clean_vm_gate.ps1 --workflow .github/workflows/final-windows-gates.yml --output parity-evidence/azure-clean-vm-contract.json
+          python qa-system/run_engineering_readiness.py --project . --output parity-evidence/engineering-readiness.json
+
+      - name: Create evidence directory and immutable source baseline
+        id: gate0_baseline
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:EVIDENCE | Out-Null
+          Copy-Item "$env:GITHUB_WORKSPACE\qa-system\gate23-scenarios.json" "$env:EVIDENCE\gate23-scenarios.json"
+          Get-ChildItem $env:PLUGIN -Recurse -File | ForEach-Object {
+            $relative = $_.FullName.Substring($env:PLUGIN.Length + 1).Replace('\','/')
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $relative"
+          } | Sort-Object | Set-Content "$env:EVIDENCE\sha256-source-baseline.txt" -Encoding utf8
+          $aggregate = (Get-FileHash "$env:EVIDENCE\sha256-source-baseline.txt" -Algorithm SHA256).Hash.ToLower()
+          @{ gate=0; passed=$true; files=(Get-Content "$env:EVIDENCE\sha256-source-baseline.txt").Count; aggregate_sha256=$aggregate; manifest='sha256-source-baseline.txt' } |
+            ConvertTo-Json | Set-Content "$env:EVIDENCE\gate-0.json" -Encoding utf8
+
+      - name: Write Gate 0 blocked artifact on failure
+        if: failure() && steps.gate0_baseline.outcome == 'failure'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:EVIDENCE | Out-Null
+          Set-Content "$env:EVIDENCE\BLOCKED-0.md" -Value "# RELEASE BLOCKED — Gate 0`n`nThe immutable source baseline could not be created." -Encoding utf8
+
+      - name: Inventory installed WebView2 Runtime
+        id: gate1_webview_inventory
+        shell: pwsh
+        run: |
+          $roots = @(
+            'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients',
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients',
+            'HKCU:\Software\Microsoft\EdgeUpdate\Clients'
+          )
+          $found = foreach ($root in $roots) {
+            if (-not (Test-Path $root)) { continue }
+            foreach ($key in Get-ChildItem $root) {
+              $v=Get-ItemProperty $key.PSPath
+              if ("$($v.name) $($v.ap)" -match 'WebView2') { [ordered]@{ registry=$key.Name; version=$v.pv; name=$v.name } }
+            }
+          }
+          @{ found=[bool]$found; runtimes=@($found) } | ConvertTo-Json -Depth 8 |
+            Set-Content "$env:EVIDENCE\webview2-runtime.json" -Encoding utf8
+          if (-not $found) { throw 'WebView2 Runtime was not found on the Windows gate host' }
+
+      - name: Gate 1 static security audit
+        id: gate1_static
+        run: python qa-system/gate1_static_audit.py --project "$env:PLUGIN" --output "$env:EVIDENCE\gate-1-static.json"
+
+      - name: Create isolated build copy
+        id: gate1_build_copy
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force (Split-Path $env:BUILD_ROOT) | Out-Null
+          robocopy $env:PLUGIN $env:BUILD_ROOT /MIR /XD node_modules target .git | Out-Null
+          if ($LASTEXITCODE -gt 7) { throw "robocopy failed with exit code $LASTEXITCODE" }
+
+      - name: Prepare packaged absolute-path assets in isolated copy
+        id: gate1_assets
+        shell: pwsh
+        run: |
+          python "$env:GITHUB_WORKSPACE\qa-system\prepare_packaged_assets.py" --dist "$env:BUILD_ROOT\wsm-app\dist" --output "$env:EVIDENCE\packaged-asset-map.json"
+          if ($LASTEXITCODE -ne 0) { throw 'Absolute-path packaged asset preparation failed' }
+
+      - name: Prepare clean WebView2 capture profile
+        id: gate1_profile
+        shell: pwsh
+        run: |
+          $profileName = "wsm-webview2-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $profile = Join-Path $env:RUNNER_TEMP $profileName
+          $preexisting = Test-Path $profile
+          if ($preexisting) { Remove-Item $profile -Recurse -Force }
+          New-Item -ItemType Directory -Force $profile | Out-Null
+          $empty = @(Get-ChildItem $profile -Force).Count -eq 0
+          if (-not $empty) { throw 'WebView2 capture profile is not empty after creation' }
+          "WEBVIEW2_USER_DATA_FOLDER=$profile" | Out-File $env:GITHUB_ENV -Append
+          @{ passed=$true; environment_variable='WEBVIEW2_USER_DATA_FOLDER'; profile_name=$profileName; run_scoped=$true; preexisting_removed=[bool]$preexisting; empty_after_create=$empty } |
+            ConvertTo-Json | Set-Content "$env:EVIDENCE\webview2-clean-profile.json" -Encoding utf8
+
+      - name: Resolve and install dependencies in isolated copy
+        id: gate1_dependencies
+        shell: pwsh
+        working-directory: ${{ runner.temp }}\wsm-build\wp-store-manager
+        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path package-lock.json)) { throw 'npm lockfile resolution failed' }
+          npm ci --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }
+          cargo generate-lockfile --manifest-path src-tauri\Cargo.toml
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path src-tauri\Cargo.lock)) { throw 'Cargo lockfile resolution failed' }
+          Copy-Item package-lock.json "$env:EVIDENCE\resolved-package-lock.json"
+          Copy-Item src-tauri\Cargo.lock "$env:EVIDENCE\resolved-Cargo.lock"
+          @{ node=(node --version); npm=(npm --version); rustc=(rustc --version); cargo=(cargo --version); package_lock_sha256=(Get-FileHash package-lock.json -Algorithm SHA256).Hash.ToLower(); cargo_lock_sha256=(Get-FileHash src-tauri\Cargo.lock -Algorithm SHA256).Hash.ToLower(); npm_install_mode='package-lock-only then npm ci'; cargo_locked=$true } |
+            ConvertTo-Json | Set-Content "$env:EVIDENCE\dependency-toolchain.json" -Encoding utf8
+
+      - name: Build debug and prove CDP is loopback-only
+        id: gate1_runtime
+        shell: pwsh
+        working-directory: ${{ runner.temp }}\wsm-build\wp-store-manager
+        run: |
+          npm run tauri build -- --debug --target x86_64-pc-windows-msvc --no-bundle --locked
+          $exe = Get-Item src-tauri\target\x86_64-pc-windows-msvc\debug\wsm-desktop.exe -ErrorAction SilentlyContinue
+          if (-not $exe) { throw 'Debug executable missing' }
+          $p = Start-Process $exe.FullName -PassThru
+          Start-Sleep -Seconds 10
+          & {
+            $webviewProcess = Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.ParentProcessId -eq $p.Id } | Select-Object -First 1
+            if (-not $webviewProcess -or -not $webviewProcess.ExecutablePath) { throw 'Tauri child WebView2 process was not found' }
+            $webviewFile=Get-Item $webviewProcess.ExecutablePath;$webviewSig=Get-AuthenticodeSignature $webviewFile.FullName
+            $webviewTrusted=$webviewSig.Status -eq 'Valid' -and $webviewSig.SignerCertificate -and $webviewSig.SignerCertificate.Subject -match 'Microsoft Corporation'
+            if (-not $webviewTrusted) { throw 'WebView2 runtime executable is not validly signed by Microsoft' }
+            @{ passed=$true; parent_pid=$p.Id; process_id=$webviewProcess.ProcessId; product=$webviewFile.VersionInfo.ProductName; file_version=$webviewFile.VersionInfo.FileVersion; signature=$webviewSig.Status.ToString(); signer=$webviewSig.SignerCertificate.Subject; sha256=(Get-FileHash $webviewFile.FullName -Algorithm SHA256).Hash.ToLower() } | ConvertTo-Json | Set-Content "$env:EVIDENCE\webview2-runtime-executable.json" -Encoding utf8
+            $profileEvidence = Get-Content "$env:EVIDENCE\webview2-clean-profile.json" -Raw | ConvertFrom-Json
+            $profilePopulated = (Test-Path $env:WEBVIEW2_USER_DATA_FOLDER) -and (@(Get-ChildItem $env:WEBVIEW2_USER_DATA_FOLDER -Force -Recurse -ErrorAction SilentlyContinue).Count -gt 0)
+            $profileEvidence | Add-Member -NotePropertyName populated_after_launch -NotePropertyValue ([bool]$profilePopulated) -Force
+            $profileEvidence.passed = [bool]($profileEvidence.passed -and $profilePopulated)
+            $profileEvidence | ConvertTo-Json -Depth 8 | Set-Content "$env:EVIDENCE\webview2-clean-profile.json" -Encoding utf8
+            if (-not $profilePopulated) { throw 'WebView2 did not populate the isolated capture profile' }
+            $listen = @(Get-NetTCPConnection -LocalPort 9222 -State Listen -ErrorAction SilentlyContinue)
+            $nonLoopback = @($listen | Where-Object { $_.LocalAddress -notin @('127.0.0.1','::1') })
+            if ($listen.Count -eq 0 -or $nonLoopback.Count -gt 0) { throw 'Debug CDP is absent or not loopback-only' }
+            Invoke-RestMethod http://127.0.0.1:9222/json/version | ConvertTo-Json -Depth 8 |
+              Set-Content "$env:EVIDENCE\webview2-cdp-version.json" -Encoding utf8
+            python "$env:GITHUB_WORKSPACE\qa-system\connect_webview2_cdp.py" --endpoint http://127.0.0.1:9222 --output "$env:EVIDENCE\webview2-playwright-cdp.json"
+            if ($LASTEXITCODE -ne 0) { throw "Playwright CDP evidence failed with exit code $LASTEXITCODE" }
+            @{ gate=1; passed=$true; static='gate-1-static.json'; runtime='webview2-runtime.json'; runtime_executable='webview2-runtime-executable.json'; cdp_version='webview2-cdp-version.json'; playwright_cdp='webview2-playwright-cdp.json'; packaged_assets='packaged-asset-map.json'; clean_profile='webview2-clean-profile.json'; dependency_toolchain='dependency-toolchain.json'; python_toolchain='python-toolchain.json'; python_freeze='python-freeze.txt'; package_lock='resolved-package-lock.json'; cargo_lock='resolved-Cargo.lock'; loopback_only=$true } |
+              ConvertTo-Json -Depth 8 | Set-Content "$env:EVIDENCE\gate-1.json" -Encoding utf8
+          }
+          "TAURI_DEBUG_PID=$($p.Id)" | Out-File $env:GITHUB_ENV -Append
+
+      - name: Write Gate 1 blocked artifact on failure
+        if: failure() && (steps.gate1_webview_inventory.outcome == 'failure' || steps.gate1_static.outcome == 'failure' || steps.gate1_build_copy.outcome == 'failure' || steps.gate1_assets.outcome == 'failure' || steps.gate1_profile.outcome == 'failure' || steps.gate1_dependencies.outcome == 'failure' || steps.gate1_runtime.outcome == 'failure')
+        shell: pwsh
+        run: |
+          $reason = if ('${{ steps.gate1_webview_inventory.outcome }}' -eq 'failure') { 'WebView2 Runtime inventory failed.' } elseif ('${{ steps.gate1_static.outcome }}' -eq 'failure') { 'Static CSP/runtime/CDP prerequisite audit failed.' } elseif ('${{ steps.gate1_build_copy.outcome }}' -eq 'failure') { 'Isolated build copy failed.' } elseif ('${{ steps.gate1_assets.outcome }}' -eq 'failure') { 'Packaged absolute-path asset preparation failed.' } elseif ('${{ steps.gate1_profile.outcome }}' -eq 'failure') { 'Clean run-scoped WebView2 profile preparation failed.' } elseif ('${{ steps.gate1_dependencies.outcome }}' -eq 'failure') { 'Isolated dependency resolution failed.' } else { 'Windows WebView2 debug build or CDP runtime proof failed.' }
+          Set-Content "$env:EVIDENCE\BLOCKED-1.md" -Value "# RELEASE BLOCKED — Gate 1`n`n$reason Review gate-1-static.json and WebView2/CDP evidence." -Encoding utf8
+          Get-Process wsm-desktop -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
+      - name: Capture canonical Gate 2 and Gate 3 evidence
+        id: gate23_capture
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
+            "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"
+          )
+          $chromium = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $chromium) { throw 'Installed Chromium/Edge executable matching WebView2 was not found' }
+          $edgeFile=Get-Item $chromium;$edgeSig=Get-AuthenticodeSignature $edgeFile.FullName
+          $edgeTrusted=$edgeSig.Status -eq 'Valid' -and $edgeSig.SignerCertificate -and $edgeSig.SignerCertificate.Subject -match 'Microsoft Corporation'
+          if (-not $edgeTrusted) { throw 'Chromium/Edge baseline executable is not validly signed by Microsoft' }
+          @{ passed=$true; role='Chromium baseline'; product=$edgeFile.VersionInfo.ProductName; file_version=$edgeFile.VersionInfo.FileVersion; signature=$edgeSig.Status.ToString(); signer=$edgeSig.SignerCertificate.Subject; sha256=(Get-FileHash $edgeFile.FullName -Algorithm SHA256).Hash.ToLower() } | ConvertTo-Json | Set-Content "$env:EVIDENCE\chromium-baseline-executable.json" -Encoding utf8
+          python qa-system/gate23_capture_windows.py --project $env:BUILD_ROOT --evidence $env:EVIDENCE --webview-cdp http://127.0.0.1:9222 --chromium-executable $chromium
+
+      - name: Write Gate 2 blocked artifact when capture fails
+        if: failure() && steps.gate23_capture.outcome == 'failure'
+        shell: pwsh
+        run: Set-Content "$env:EVIDENCE\BLOCKED-2.md" -Value "# RELEASE BLOCKED — Gate 2`n`nCanonical Chromium/WebView2 screenshot and trace capture failed." -Encoding utf8
+
+      - name: Gate 2 compare 125 Chromium and WebView2 screenshot pairs
+        shell: pwsh
+        run: |
+          $chromium = "$env:EVIDENCE\gate-2-screenshots\chromium"
+          $webview2 = "$env:EVIDENCE\gate-2-screenshots\webview2"
+          New-Item -ItemType Directory -Force $chromium,$webview2 | Out-Null
+          python "$env:GITHUB_WORKSPACE\qa-system\gate2_compare_pairs.py" --chromium $chromium --webview2 $webview2 --scenario-manifest "$env:EVIDENCE\gate23-scenarios.json" --output "$env:EVIDENCE\gate-2.json"
+          if ($LASTEXITCODE -ne 0) {
+            $blocked = @(
+              '# RELEASE BLOCKED — Gate 2',
+              '',
+              'The comparator did not receive exactly 125 passing Chromium/WebView2 screenshot pairs, or at least one pair failed SSIM/diff thresholds. See gate-2.json.'
+            ) -join "`n"
+            Set-Content "$env:EVIDENCE\BLOCKED-2.md" -Value $blocked -Encoding utf8
+            throw "Gate 2 failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Gate 3 compare 125 Chromium and WebView2 interaction traces
+        shell: pwsh
+        run: |
+          $chromium = "$env:EVIDENCE\gate-3-traces\chromium"
+          $webview2 = "$env:EVIDENCE\gate-3-traces\webview2"
+          New-Item -ItemType Directory -Force $chromium,$webview2 | Out-Null
+          python "$env:GITHUB_WORKSPACE\qa-system\gate3_compare_interactions.py" --chromium $chromium --webview2 $webview2 --scenario-manifest "$env:EVIDENCE\gate23-scenarios.json" --output "$env:EVIDENCE\gate-3.json"
+          if ($LASTEXITCODE -ne 0) {
+            $blocked = @(
+              '# RELEASE BLOCKED — Gate 3',
+              '',
+              'The comparator did not receive exactly 125 matching Chromium/WebView2 DOM, API, console, and storage traces. See gate-3.json.'
+            ) -join "`n"
+            Set-Content "$env:EVIDENCE\BLOCKED-3.md" -Value $blocked -Encoding utf8
+            throw "Gate 3 failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Gate 4 run isolated offline mock scenario
+        id: gate4_offline_run
+        shell: pwsh
+        run: python qa-system/gate4_run_offline_mock.py --project $env:PLUGIN --output "$env:EVIDENCE\gate-4-offline-run.json"
+
+      - name: Gate 4 validate offline mock evidence and production cleanliness
+        id: gate4_validate
+        shell: pwsh
+        run: |
+          python "$env:GITHUB_WORKSPACE\qa-system\gate4_validate_offline.py" --project $env:PLUGIN --offline-report "$env:EVIDENCE\gate-4-offline-run.json" --output "$env:EVIDENCE\gate-4.json"
+          if ($LASTEXITCODE -ne 0) {
+            $blocked = @(
+              '# RELEASE BLOCKED — Gate 4',
+              '',
+              'Offline mock evidence is missing/invalid, or mock/disable-security markers leaked into production. See gate-4.json.'
+            ) -join "`n"
+            Set-Content "$env:EVIDENCE\BLOCKED-4.md" -Value $blocked -Encoding utf8
+            throw "Gate 4 failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Write Gate 4 blocked artifact when offline runner fails early
+        if: failure() && steps.gate4_offline_run.outcome == 'failure'
+        shell: pwsh
+        run: |
+          Set-Content "$env:EVIDENCE\BLOCKED-4.md" -Value "# RELEASE BLOCKED — Gate 4`n`nThe isolated offline mock scenario failed before validation. See gate-4-offline-run.json when present." -Encoding utf8
+
+      - name: Stop debug Tauri process
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:TAURI_DEBUG_PID) { Stop-Process ([int]$env:TAURI_DEBUG_PID) -Force -ErrorAction SilentlyContinue }
+          Get-Process wsm-desktop -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
+      - name: Validate Azure release configuration
+        id: gate5_azure_config
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID_VALUE: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID_VALUE: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID_VALUE: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          SIGNING_ENDPOINT: ${{ secrets.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+          SIGNING_ACCOUNT: ${{ secrets.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+          SIGNING_PROFILE: ${{ secrets.AZURE_ARTIFACT_SIGNING_PROFILE }}
+          RELEASE_LOCATION: ${{ secrets.AZURE_RELEASE_LOCATION }}
+          WIN10_IMAGE: ${{ secrets.AZURE_WINDOWS10_IMAGE_URN }}
+          WIN11_IMAGE: ${{ secrets.AZURE_WINDOWS11_IMAGE_URN }}
+        run: |
+          $guidFields = @($env:AZURE_CLIENT_ID_VALUE,$env:AZURE_TENANT_ID_VALUE,$env:AZURE_SUBSCRIPTION_ID_VALUE)
+          $canonicalGuid='^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'
+          $guidsValid = $guidFields.Count -eq 3 -and @($guidFields | Where-Object { $g=[Guid]::Empty; $_ -notmatch $canonicalGuid -or -not [Guid]::TryParse($_,[ref]$g) -or $g -eq [Guid]::Empty }).Count -eq 0
+          $uri=$null; $signingHostPattern='^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.codesigning\.azure\.net$'
+          $endpointValid=[Uri]::TryCreate($env:SIGNING_ENDPOINT,[UriKind]::Absolute,[ref]$uri) -and $uri.Scheme -eq 'https' -and $uri.Host -match $signingHostPattern -and $uri.IsDefaultPort -and -not $uri.UserInfo -and $uri.AbsolutePath -eq '/' -and -not $uri.Query -and -not $uri.Fragment
+          $azureNamePattern='^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$'
+          $namesValid=$env:SIGNING_ACCOUNT -match $azureNamePattern -and $env:SIGNING_PROFILE -match $azureNamePattern
+          $locationValid=$env:RELEASE_LOCATION -match '^[a-z][a-z0-9]{1,31}$'
+          $images=@($env:WIN10_IMAGE,$env:WIN11_IMAGE);$win10=$env:WIN10_IMAGE -split ':';$win11=$env:WIN11_IMAGE -split ':'
+          $imagesValid=$images.Count -eq 2 -and @($images | Where-Object { ($_ -split ':').Count -ne 4 -or $_ -notmatch '^MicrosoftWindowsDesktop:' }).Count -eq 0
+          $win10Valid=$win10.Count -eq 4 -and $win10[1] -ieq 'Windows-10' -and $win10[2] -match '(?i)g2' -and $win10[3] -match '^\d+(\.\d+){2,3}(-[A-Za-z0-9]+)?$'
+          $win11Valid=$win11.Count -eq 4 -and $win11[1] -ieq 'Windows-11' -and $win11[2] -match '(?i)g2' -and $win11[3] -match '^\d+(\.\d+){2,3}(-[A-Za-z0-9]+)?$'
+          $imagesPinned=$win10.Count -eq 4 -and $win11.Count -eq 4 -and $win10[3] -ine 'latest' -and $win11[3] -ine 'latest'
+          $passed=$guidsValid -and $endpointValid -and $namesValid -and $locationValid -and $imagesValid -and $win10Valid -and $win11Valid -and $imagesPinned
+          @{ passed=$passed; oidc_guids_valid=$guidsValid; signing_endpoint_valid=$endpointValid; signing_names_valid=$namesValid; release_location_valid=$locationValid; client_image_urns_valid=$imagesValid; windows10_image_valid=$win10Valid; windows11_image_valid=$win11Valid; image_versions_pinned=$imagesPinned } | ConvertTo-Json | Set-Content "$env:EVIDENCE\azure-release-configuration.json" -Encoding utf8
+          if (-not $passed) { throw 'Azure release configuration failed structural validation; no secret values were logged' }
+
+      - name: Azure login for Artifact Signing
+        id: gate5_azure_login
+        uses: azure/login@935127ca5bb3c4b02c9c2c10060028383878f33f # v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build release executable without bundles
+        id: gate5_build
+        working-directory: ${{ runner.temp }}\wsm-build\wp-store-manager
+        run: npm run tauri build -- --target x86_64-pc-windows-msvc --no-bundle --locked
+
+      - name: Sign release executable with Azure Artifact Signing
+        id: gate5_sign_executable
+        uses: azure/artifact-signing-action@c0ae2c1d0c1847ab81ac0ab8521bee597cfedd30 # v2
+        with:
+          endpoint: ${{ secrets.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_ARTIFACT_SIGNING_PROFILE }}
+          files-folder: ${{ env.BUILD_ROOT }}\src-tauri\target\x86_64-pc-windows-msvc\release
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Record Artifact Signing certificate and build bundles
+        id: gate5_bundle
+        shell: pwsh
+        working-directory: ${{ runner.temp }}\wsm-build\wp-store-manager
+        run: |
+          $releaseExe = Get-Item "$env:BUILD_ROOT\src-tauri\target\x86_64-pc-windows-msvc\release\wsm-desktop.exe" -ErrorAction SilentlyContinue
+          if (-not $releaseExe) { throw 'Signed release executable is missing' }
+          $sig = Get-AuthenticodeSignature $releaseExe.FullName
+          if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or -not $sig.TimeStamperCertificate) { throw 'Artifact Signing did not produce a valid timestamped release signature' }
+          @{ provider='Azure Artifact Signing'; subject=$sig.SignerCertificate.Subject; thumbprint=$sig.SignerCertificate.Thumbprint; not_before=$sig.SignerCertificate.NotBefore.ToUniversalTime().ToString('o'); not_after=$sig.SignerCertificate.NotAfter.ToUniversalTime().ToString('o'); timestamp_present=$true } |
+            ConvertTo-Json | Set-Content "$env:EVIDENCE\signing-certificate.json" -Encoding utf8
+          "WINDOWS_SIGNING_THUMBPRINT=$($sig.SignerCertificate.Thumbprint)" | Out-File $env:GITHUB_ENV -Append
+          npm run tauri bundle -- --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "Tauri bundle failed with exit code $LASTEXITCODE" }
+          $bundles = @(Get-ChildItem "$env:BUILD_ROOT\src-tauri\target\x86_64-pc-windows-msvc\release\bundle" -Recurse -File | Where-Object { $_.Extension -in @('.exe','.msi') })
+          if ($bundles.Count -lt 2) { throw 'NSIS and MSI installers were not both found' }
+
+      - name: Sign installers with Azure Artifact Signing
+        id: gate5_sign_installers
+        uses: azure/artifact-signing-action@c0ae2c1d0c1847ab81ac0ab8521bee597cfedd30 # v2
+        with:
+          endpoint: ${{ secrets.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_ARTIFACT_SIGNING_PROFILE }}
+          files-folder: ${{ env.BUILD_ROOT }}\src-tauri\target\x86_64-pc-windows-msvc\release\bundle
+          files-folder-filter: exe,msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Prove release has no CDP listener or 9222 marker
+        id: gate5_release_cdp
+        shell: pwsh
+        run: |
+          $exe = Get-Item "$env:BUILD_ROOT\src-tauri\target\x86_64-pc-windows-msvc\release\wsm-desktop.exe" -ErrorAction SilentlyContinue
+          if (-not $exe) { throw 'Release executable missing' }
+          $bytes = [IO.File]::ReadAllBytes($exe.FullName)
+          $ascii = [Text.Encoding]::ASCII.GetBytes('9222')
+          $utf16 = [Text.Encoding]::Unicode.GetBytes('9222')
+          function Test-ByteSequence([byte[]]$haystack, [byte[]]$needle) {
+            for ($i=0; $i -le $haystack.Length-$needle.Length; $i++) {
+              $match=$true
+              for ($j=0; $j -lt $needle.Length; $j++) { if ($haystack[$i+$j] -ne $needle[$j]) { $match=$false; break } }
+              if ($match) { return $true }
+            }
+            return $false
+          }
+          if ((Test-ByteSequence $bytes $ascii) -or (Test-ByteSequence $bytes $utf16)) { throw 'Release binary contains ASCII or UTF-16 marker 9222' }
+          $before = @(Get-NetTCPConnection -LocalPort 9222 -State Listen -ErrorAction SilentlyContinue)
+          if ($before.Count -gt 0) { throw 'Gate host was contaminated: port 9222 was already listening before release launch' }
+          $p = Start-Process $exe.FullName -PassThru
+          try {
+            Start-Sleep -Seconds 10
+            $after = @(Get-NetTCPConnection -LocalPort 9222 -State Listen -ErrorAction SilentlyContinue)
+            @{ marker_ascii_or_utf16=$false; listeners_before=@($before); listeners_after=@($after); release_pid=$p.Id } |
+              ConvertTo-Json -Depth 8 | Set-Content "$env:EVIDENCE\release-cdp-absence.json" -Encoding utf8
+            if ($after.Count -gt 0) { throw 'Release opened CDP port 9222' }
+          } finally {
+            Stop-Process $p.Id -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Verify Authenticode and installer
+        id: gate5_authenticode
+        shell: pwsh
+        run: |
+          $releaseExe = Get-Item "$env:BUILD_ROOT\src-tauri\target\x86_64-pc-windows-msvc\release\wsm-desktop.exe" -ErrorAction SilentlyContinue
+          $nsis = Get-ChildItem "$env:BUILD_ROOT\src-tauri\target" -Recurse -File -Filter '*setup.exe' | Select-Object -First 1
+          $msi = Get-ChildItem "$env:BUILD_ROOT\src-tauri\target" -Recurse -File -Filter '*.msi' | Select-Object -First 1
+          if (-not $releaseExe -or -not $nsis -or -not $msi) { throw 'Release EXE, NSIS, or MSI artifact is missing' }
+          if ($nsis.Length -lt 5MB -or $msi.Length -lt 5MB) { throw 'NSIS or MSI artifact is unexpectedly small' }
+          $records = foreach ($file in @($releaseExe,$nsis,$msi)) {
+            $sig = Get-AuthenticodeSignature $file.FullName
+            $timestampSubject = if ($sig.TimeStamperCertificate) { $sig.TimeStamperCertificate.Subject } else { $null }
+            $timestampThumbprint = if ($sig.TimeStamperCertificate) { $sig.TimeStamperCertificate.Thumbprint } else { $null }
+            [ordered]@{ path=$file.FullName; bytes=$file.Length; signature=$sig.Status.ToString(); signer=$sig.SignerCertificate.Subject; thumbprint=$sig.SignerCertificate.Thumbprint; timestamp_present=[bool]$sig.TimeStamperCertificate; timestamp_subject=$timestampSubject; timestamp_thumbprint=$timestampThumbprint; sha256=(Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower() }
+          }
+          $invalid = @($records | Where-Object { $_.signature -ne 'Valid' -or -not $_.timestamp_present -or $_.thumbprint -ne $env:WINDOWS_SIGNING_THUMBPRINT })
+          @{ gate=5; passed=($invalid.Count -eq 0); artifacts=@($records) } |
+            ConvertTo-Json -Depth 8 | Set-Content "$env:EVIDENCE\gate-5-signatures.json" -Encoding utf8
+          if ($invalid.Count -gt 0) { throw "Invalid Authenticode artifact count: $($invalid.Count)" }
+
+      - name: Verify source tree remained byte-identical
+        id: gate5_source
+        shell: pwsh
+        run: |
+          Get-ChildItem $env:PLUGIN -Recurse -File | ForEach-Object {
+            $relative = $_.FullName.Substring($env:PLUGIN.Length + 1).Replace('\','/')
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $relative"
+          } | Sort-Object | Set-Content "$env:EVIDENCE\sha256-source-after-build.txt" -Encoding utf8
+          python "$env:GITHUB_WORKSPACE\qa-system\compare_sha_manifests.py" --before "$env:EVIDENCE\sha256-source-baseline.txt" --after "$env:EVIDENCE\sha256-source-after-build.txt" --output "$env:EVIDENCE\gate-5-source-diff.json" --require-identical
+          $compareExit = $LASTEXITCODE
+          $comparison = Get-Content "$env:EVIDENCE\gate-5-source-diff.json" -Raw | ConvertFrom-Json
+          @{ gate=5; passed=($compareExit -eq 0 -and $comparison.identical); source_byte_identical=[bool]$comparison.identical; source_diff='gate-5-source-diff.json'; signatures='gate-5-signatures.json'; release_cdp='release-cdp-absence.json' } |
+            ConvertTo-Json -Depth 8 | Set-Content "$env:EVIDENCE\gate-5.json" -Encoding utf8
+          if ($compareExit -ne 0 -or -not $comparison.identical) { throw 'source68 changed during build; see gate-5-source-diff.json' }
+
+      - name: Write Gate 5 blocked artifact on failure
+        if: failure() && (steps.gate5_azure_config.outcome == 'failure' || steps.gate5_azure_login.outcome == 'failure' || steps.gate5_build.outcome == 'failure' || steps.gate5_sign_executable.outcome == 'failure' || steps.gate5_bundle.outcome == 'failure' || steps.gate5_sign_installers.outcome == 'failure' || steps.gate5_release_cdp.outcome == 'failure' || steps.gate5_authenticode.outcome == 'failure' || steps.gate5_source.outcome == 'failure')
+        shell: pwsh
+        run: |
+          $outcomes = [ordered]@{
+            azure_config='${{ steps.gate5_azure_config.outcome }}'
+            azure_login='${{ steps.gate5_azure_login.outcome }}'
+            build='${{ steps.gate5_build.outcome }}'
+            sign_executable='${{ steps.gate5_sign_executable.outcome }}'
+            bundle='${{ steps.gate5_bundle.outcome }}'
+            sign_installers='${{ steps.gate5_sign_installers.outcome }}'
+            release_cdp='${{ steps.gate5_release_cdp.outcome }}'
+            authenticode='${{ steps.gate5_authenticode.outcome }}'
+            source_hash='${{ steps.gate5_source.outcome }}'
+          }
+          $failed = @($outcomes.GetEnumerator() | Where-Object { $_.Value -eq 'failure' } | ForEach-Object { $_.Key })
+          Set-Content "$env:EVIDENCE\BLOCKED-5.md" -Value "# RELEASE BLOCKED — Gate 5`n`nFailed controls: $($failed -join ', ')." -Encoding utf8
+
+      - name: Provision Azure clean VMs and collect Gate 6 evidence
+        id: gate6_azure_collect
+        shell: pwsh
+        env:
+          AZURE_RELEASE_LOCATION: ${{ secrets.AZURE_RELEASE_LOCATION }}
+          AZURE_WINDOWS10_IMAGE_URN: ${{ secrets.AZURE_WINDOWS10_IMAGE_URN }}
+          AZURE_WINDOWS11_IMAGE_URN: ${{ secrets.AZURE_WINDOWS11_IMAGE_URN }}
+        run: |
+          try {
+            if (-not $env:AZURE_RELEASE_LOCATION -or -not $env:AZURE_WINDOWS10_IMAGE_URN -or -not $env:AZURE_WINDOWS11_IMAGE_URN) { throw 'Azure clean-VM location/image secrets are mandatory' }
+            $nsis = @(Get-ChildItem "$env:BUILD_ROOT\src-tauri\target" -Recurse -File -Filter '*setup.exe')
+            if ($nsis.Count -ne 1) { throw "Expected exactly one NSIS installer, found $($nsis.Count)" }
+            & "$env:GITHUB_WORKSPACE\qa-system\run_azure_clean_vm_gate.ps1" -Installer $nsis[0].FullName -Evidence $env:EVIDENCE -Location $env:AZURE_RELEASE_LOCATION -Windows10Image $env:AZURE_WINDOWS10_IMAGE_URN -Windows11Image $env:AZURE_WINDOWS11_IMAGE_URN
+            if ($LASTEXITCODE -ne 0) { throw "Azure clean-VM orchestration exited $LASTEXITCODE" }
+          } catch {
+            Set-Content "$env:EVIDENCE\BLOCKED-6.md" -Value "# RELEASE BLOCKED — Gate 6`n`nAzure clean-VM provisioning or collection failed: $($_.Exception.Message)" -Encoding utf8
+            throw
+          }
+
+      - name: Gate 6 validate Windows 10 and Windows 11 clean VM reports
+        shell: pwsh
+        run: |
+          python "$env:GITHUB_WORKSPACE\qa-system\gate6_validate_clean_vms.py" --windows-10 "$env:EVIDENCE\clean-vm\windows-10.json" --windows-11 "$env:EVIDENCE\clean-vm\windows-11.json" --gate5-signatures "$env:EVIDENCE\gate-5-signatures.json" --output "$env:EVIDENCE\gate-6.json"
+          if ($LASTEXITCODE -ne 0) {
+            Set-Content "$env:EVIDENCE\BLOCKED-6.md" -Value "# RELEASE BLOCKED — Gate 6`n`nIndependent clean Windows 10 and Windows 11 evidence is missing or failed. See gate-6.json." -Encoding utf8
+            throw "Gate 6 failed with exit code $LASTEXITCODE"
+          }
+
+      - name: Scan evidence for credential leakage
+        if: always()
+        run: python qa-system/scan_evidence_secrets.py --evidence parity-evidence --output parity-evidence/evidence-secret-scan.json
+
+      - name: Gate 7 finalize release verdict
+        if: always()
+        shell: pwsh
+        run: |
+          python "$env:GITHUB_WORKSPACE\qa-system\gate7_finalize.py" --evidence $env:EVIDENCE
+          if ($LASTEXITCODE -ne 0) { throw 'Gate 7 verdict is RELEASE BLOCKED' }
+
+      - name: Build evidence integrity manifest
+        if: always()
+        run: |
+          python qa-system/build_evidence_manifest.py --evidence parity-evidence
+          python qa-system/verify_evidence_manifest.py --evidence parity-evidence
+
+      - name: Update release ZIP after verified RELEASE READY
+        if: success()
+        run: python qa-system/update_release_zip.py --source source68/wp-store-manager --evidence parity-evidence --output releases/wp-store-manager-2.3.0.184-cache-race-hardening.zip
+
+      - name: Upload verified release ZIP
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verified-release-zip
+          path: releases/wp-store-manager-2.3.0.184-cache-race-hardening.zip
+          if-no-files-found: error
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: final-windows-gate-evidence
+          path: parity-evidence
+          if-no-files-found: error
