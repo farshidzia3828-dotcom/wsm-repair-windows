@@ -10,7 +10,6 @@ permissions:
 env:
   EVIDENCE: ${{ github.workspace }}\parity-evidence
   PLUGIN: ${{ github.workspace }}\source68\wp-store-manager
-  BUILD_ROOT: ${{ runner.temp }}\wsm-build\wp-store-manager
 
 jobs:
   windows-gates:
@@ -20,6 +19,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+
+      - name: Initialize isolated build root
+        shell: pwsh
+        run: |
+          $buildRoot = Join-Path $env:RUNNER_TEMP 'wsm-build\wp-store-manager'
+          "BUILD_ROOT=$buildRoot" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
