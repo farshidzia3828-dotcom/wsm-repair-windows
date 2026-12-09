@@ -48,7 +48,7 @@ def main():
  gate7_source=a.workflow.resolve().parents[2]/'qa-system/gate7_finalize.py';gate7_text=gate7_source.read_text(errors='ignore') if gate7_source.is_file() else ''
  for n in range(8):checks[f'blocked_{n}_contract']=f'BLOCKED-{n}.md' in text or (n==7 and 'BLOCKED-7.md' in gate7_text)
  checks['final_report_generator_referenced']='gate7_finalize.py' in text
- checks['isolated_build_root']='runner.temp' in text and 'BUILD_ROOT' in text
+ checks['isolated_build_root']='RUNNER_TEMP' in text and 'GITHUB_ENV' in text and 'BUILD_ROOT' in text
  checks['packaged_asset_evidence']=all(v in text for v in ('prepare_packaged_assets.py','packaged-asset-map.json',"packaged_assets='packaged-asset-map.json'"))
  checks['packaged_asset_hash_equality']="throw 'Absolute-path packaged asset preparation failed'" in text
  checks['python_toolchain_evidence']=all(v in text for v in ('record_python_toolchain.py','python-toolchain.json','python-freeze.txt',"python_toolchain='python-toolchain.json'","python_freeze='python-freeze.txt'"))
