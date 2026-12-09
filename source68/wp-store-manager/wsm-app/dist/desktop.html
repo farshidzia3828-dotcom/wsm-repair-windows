@@ -1,0 +1,599 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<script src="./diagnostics.js?v=2.1.0" data-wsm-surface="browser"></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0F1115">
+  <meta name="robots" content="noindex,nofollow">
+  <link rel="manifest" href="./manifest.json">
+  <title>میزکار یکپارچه — مدیر فروشگاه</title>
+  <style>
+    @font-face{font-family:'Vazirmatn';src:url('/wp-content/plugins/wp-store-manager/wsm-app/assets/Vazirmatn-Variable-BeciDpKm.woff2') format('woff2');font-style:normal;font-weight:100 900;font-display:swap;}
+    :root{
+      color-scheme:dark;
+      --bg:#0F1115;
+      --panel:#1A1D24;
+      --panel-2:#22262D;
+      --line:#343A42;
+      --text:#E8EAED;
+      --muted:#9CA3AF;
+      --teal:#00E5A1;
+      --teal-soft:#00E5A11c;
+      font-family:Vazirmatn,Tahoma,"Segoe UI",sans-serif;
+      font-size:16px;
+      font-synthesis:none;
+      text-rendering:optimizeLegibility;
+      -webkit-font-smoothing:antialiased;
+    }
+    *{box-sizing:border-box}
+    html,body{width:100%;height:100%;margin:0;overflow:hidden;background:var(--bg);color:var(--text)}
+    body{font:400 16px/1.55 Vazirmatn,Tahoma,"Segoe UI",sans-serif}
+    button,input{font:inherit;color:inherit}
+    button{cursor:pointer;font-weight:600}
+    .desktop{height:100dvh;min-height:560px;display:grid;grid-template-rows:68px minmax(0,1fr);background:var(--bg)}
+    .topbar{min-width:0;display:flex;align-items:center;gap:16px;padding:0 22px;border-bottom:1px solid var(--line);background:#14171d}
+    .brand{min-width:250px;display:flex;align-items:center;gap:12px}
+    .brandmark{width:42px;height:42px;display:grid;place-items:center;flex:none;border:1px solid #00E5A14c;border-radius:12px;background:linear-gradient(145deg,#00E5A1,#0fb87c);color:#071711;font-size:13px;font-weight:700;box-shadow:0 8px 22px #00e5a11c}
+    .brand-copy{display:grid;gap:1px;min-width:0}
+    .brand-copy strong{font-size:18px;font-weight:700;line-height:1.35;white-space:nowrap}
+    .brand-copy small{color:var(--muted);font-size:14px;white-space:nowrap}
+    .topbar-spacer{flex:1}
+    .connection{min-height:40px;display:flex;align-items:center;gap:9px;padding:0 12px;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--muted);font-size:14px;white-space:nowrap}
+    .connection i,.status-dot{width:9px;height:9px;display:inline-block;flex:none;border-radius:50%;background:var(--teal);box-shadow:0 0 0 4px #00e5a11a}
+    .connection.is-offline{color:#FFAA8F;border-color:#ff6b3545}
+    .connection.is-offline i{background:#FF6B35;box-shadow:0 0 0 4px #ff6b351a}
+    .icon-button{width:44px;height:44px;display:grid;place-items:center;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--text);transition:border-color .16s,background .16s,transform .16s}
+    .icon-button:hover{border-color:var(--teal);background:var(--panel-2)}
+    .icon-button:active{transform:scale(.97)}
+    .icon-button svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+    .desktop-sidebar-toggle{display:grid;flex:none}
+    .mobile-menu-button,.mobile-back-button{display:none}
+    .mobile-back-button{width:auto;min-width:44px;gap:7px;padding:0 10px;font-size:14px}
+    .mobile-back-button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+    .drawer-backdrop{display:none}
+    .app-frame.is-entering{animation:frame-slide-in .24s cubic-bezier(.2,.8,.2,1) both}
+    .topbar{background:rgba(20,26,44,.78);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}.sidebar{background:rgba(20,26,44,.72)!important;-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}.app-frame{border-radius:16px;overflow:hidden}
+    @keyframes frame-slide-in{from{opacity:.72;transform:translateX(-24px)}to{opacity:1;transform:translateX(0)}}
+    .workspace{position:relative;min-height:0;display:grid;grid-template-columns:292px minmax(0,1fr);direction:rtl}
+    @media(min-width:761px){
+      .workspace{transition:grid-template-columns .26s cubic-bezier(.2,.8,.2,1)}
+      .sidebar{min-width:0;transition:opacity .18s ease,border-color .26s ease}
+      body.sidebar-collapsed .workspace{grid-template-columns:0 minmax(0,1fr)}
+      body.sidebar-collapsed .sidebar{min-width:0;opacity:0;pointer-events:none;border-width:0}
+    }
+    .sidebar{min-height:0;display:flex;flex-direction:column;overflow:hidden;border-left:1px solid var(--line);background:#14171d}
+    .sidebar-head{flex:none;padding:18px 16px 14px;border-bottom:1px solid #ffffff0b}
+    .sidebar-title{margin:0 4px 12px;font-size:16px;font-weight:700}
+    .sidebar-hint{margin:-6px 4px 14px;color:var(--muted);font-size:14px;line-height:1.6}
+    .search-box{height:46px;display:flex;align-items:center;gap:10px;padding:0 12px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--muted)}
+    .search-box:focus-within{border-color:var(--teal);box-shadow:0 0 0 3px #00e5a114}
+    .search-box svg{width:19px;height:19px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+    .search-box input{width:100%;min-width:0;min-height:44px;height:44px;padding:0;border:0;outline:0;background:transparent;color:var(--text);font-size:14px}
+    .search-box input::placeholder{color:#89929b;font-size:14px}
+    .nav-list{min-height:0;flex:1;overflow:auto;padding:10px 12px 20px;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#424951 transparent}
+    .nav-group{padding:8px 0 12px}
+    .nav-group+.nav-group{border-top:1px solid #ffffff0d}
+    .nav-group[hidden]{display:none}
+    .group-title{display:flex;align-items:center;gap:8px;margin:0 8px 8px;color:#A8B0B8;font-size:14px;font-weight:700}
+    .group-title:before{width:7px;height:7px;content:"";border-radius:2px;background:var(--teal);opacity:.82;flex:none}
+    .group-title button{width:auto;flex:1;min-height:36px;display:flex;align-items:center;gap:8px;padding:2px 0;border:0;background:transparent;color:inherit;text-align:right;font:inherit}
+    .group-chevron{width:16px;height:16px;flex:none;margin-inline-start:auto;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;transition:transform .18s}
+    .nav-group.is-collapsed .group-chevron{transform:rotate(-90deg)}
+    .nav-items{display:grid;gap:4px}
+    .nav-items.is-collapsed{display:none}
+    .nav-item{position:relative;width:100%;min-height:50px;display:flex;align-items:center;gap:11px;padding:6px 9px;border:1px solid transparent;border-radius:12px;background:transparent;text-align:right;color:var(--text);transition:background .15s,border-color .15s,transform .15s}
+    .nav-item:hover{border-color:#ffffff14;background:#ffffff08}
+    .nav-item:active{transform:scale(.99)}
+    .nav-item:focus-visible,.icon-button:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+    .nav-item[hidden]{display:none!important}
+    .nav-item.is-active{border-color:#00e5a145;background:#00e5a114}
+    .nav-item.is-active .nav-icon,.nav-item.is-open .nav-icon{border-color:#00e5a13d;background:#00e5a11b;color:var(--teal)}
+    .nav-item.is-open .nav-state{opacity:1}
+    .nav-icon{width:38px;height:38px;display:grid;place-items:center;flex:none;border:1px solid #ffffff08;border-radius:11px;background:#22262d;color:#B6C0C8}
+    .nav-icon svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+    .nav-copy{min-width:0;flex:1;display:grid;gap:0}
+    .nav-label{overflow:hidden;font-size:15px;font-weight:600;line-height:1.5;text-overflow:ellipsis;white-space:nowrap}
+    .nav-description{overflow:hidden;color:var(--muted);font-size:14px;line-height:1.45;text-overflow:ellipsis;white-space:nowrap}
+    .nav-state{width:8px;height:8px;flex:none;border-radius:50%;background:var(--teal);opacity:0;box-shadow:0 0 0 4px #00e5a114}
+    .main-panel{min-width:0;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:12px;padding:16px 18px 12px;background:var(--bg)}
+    .main-head{min-width:0;min-height:64px;display:flex;align-items:center;gap:16px;padding:0 4px}
+    .main-heading{min-width:0;flex:1}
+    .main-eyebrow{margin:0 0 2px;color:var(--teal);font-size:13px;font-weight:600}
+    /* Collapse the duplicate shell title row; the active page and navigation controls remain available. */
+    .main-heading h1{margin:0;overflow:hidden;font-size:26px;font-weight:700;line-height:1.35;text-overflow:ellipsis;white-space:nowrap}
+    .main-heading p{margin:3px 0 0;color:var(--muted);font-size:14px}
+    .head-actions{display:flex;align-items:center;gap:8px}
+    .page-state{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:14px;white-space:nowrap}
+    .frame-shell{position:relative;min-width:0;min-height:0;overflow:hidden;border:1px solid var(--line);border-radius:12px;background:var(--panel);box-shadow:0 18px 44px #0003}
+    .app-frame{width:100%;height:100%;display:block;border:0;background:var(--bg)}
+    .frame-loading{position:absolute;inset:0;z-index:2;display:grid;place-items:center;background:#0F1115;color:var(--muted);font-size:16px;transition:opacity .18s}
+    .frame-loading[hidden]{display:none}
+    .loader{width:28px;height:28px;margin:0 auto 10px;border:3px solid #ffffff1a;border-top-color:var(--teal);border-radius:50%;animation:spin .7s linear infinite}
+    @keyframes spin{to{transform:rotate(360deg)}}
+    .statusbar{width:100%;min-width:0;box-sizing:border-box;min-height:32px;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 4px;color:var(--muted);font-size:14px;direction:ltr}
+    .statusbar-main{display:flex;align-items:center;gap:9px;min-width:0;min-height:30px;flex:1;direction:rtl}
+    .statusbar-main #status-message{display:block;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .statusbar-main #wsm-smart-cache-status{flex:0 1 auto;min-width:0;max-width:min(300px,38vw)}
+    .statusbar-main #wsm-smart-cache-state{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .statusbar .wsm-sync-status{position:static;inset:auto;bottom:auto;left:auto;right:auto;z-index:auto;display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;margin:0 auto 0 0;min-width:0;max-width:min(360px,48vw);min-height:29px;box-sizing:border-box;padding:4px 8px;border:1px solid #25c47b55;border-radius:10px;background:#10251e;color:#69e3a6;direction:rtl;white-space:nowrap;font:700 11px/1.2 Tahoma,Arial,sans-serif;cursor:pointer;appearance:none;-webkit-appearance:none}
+    .statusbar .wsm-sync-status.is-offline{border-color:#f59e0b77;background:#2b2113;color:#ffbf69}
+    .statusbar .wsm-sync-status.has-failures{border-color:#fb7185aa;background:#351b20;color:#ff8b9b}
+    .statusbar .wsm-sync-icon{width:15px;height:15px;display:grid;place-items:center;flex:none}
+    .statusbar .wsm-sync-icon svg{display:block;width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+    .statusbar .wsm-sync-icon-offline{display:none}
+    .statusbar .wsm-sync-status.is-offline .wsm-sync-icon-online{display:none}
+    .statusbar .wsm-sync-status.is-offline .wsm-sync-icon-offline{display:grid}
+    .statusbar .wsm-sync-spinner{display:none;width:13px;height:13px;flex:none;border:2px solid currentColor;border-left-color:transparent;border-radius:50%;animation:spin .8s linear infinite}
+    .statusbar .wsm-sync-status.is-syncing .wsm-sync-spinner{display:inline-block}
+    .statusbar .wsm-sync-status.is-syncing .wsm-sync-icon{display:none}
+    .statusbar .wsm-sync-label{max-width:116px;overflow:hidden;text-overflow:ellipsis}
+    .statusbar .wsm-last-sync{max-width:140px;overflow:hidden;text-overflow:ellipsis;border-inline-start:1px solid currentColor;padding-inline-start:6px;opacity:.8;font-size:10px;font-weight:600}
+    .statusbar .wsm-sync-pending{display:inline-flex;align-items:center;gap:3px;margin-inline-start:2px;padding:2px 5px;border:1px solid #f0b42955;border-radius:999px;background:#3a2b10;color:#ffd778;font-size:9px;font-weight:800}
+    .statusbar .wsm-sync-pending[hidden]{display:none!important}
+    .statusbar-note{white-space:nowrap}
+    .toast{position:fixed;z-index:20;inset-inline-start:22px;bottom:22px;max-width:min(520px,calc(100vw - 44px));padding:12px 16px;border:1px solid var(--line);border-radius:12px;background:#22262d;color:var(--text);font-size:14px;box-shadow:0 15px 40px #0008;opacity:0;transform:translateY(8px);pointer-events:none;transition:opacity .18s,transform .18s}
+    .toast.show{opacity:1;transform:none}
+    .toast.is-error{border-color:#8e3c3f;color:#ffb6b6}
+    @media(max-width:1180px){.workspace{grid-template-columns:264px minmax(0,1fr)}.brand{min-width:220px}.sidebar-hint{font-size:14px}}
+    @media(max-width:900px){.desktop{grid-template-rows:60px minmax(0,1fr)}.topbar{padding:0 14px}.workspace{grid-template-columns:240px minmax(0,1fr)}.main-panel{padding:12px}.page-state,.statusbar-note{display:none}}
+    @media(max-width:760px){
+      html,body{height:100%;overflow:hidden}
+      .desktop{height:100dvh;min-height:0;grid-template-rows:calc(58px + env(safe-area-inset-top)) minmax(0,1fr)}
+      .topbar{height:calc(58px + env(safe-area-inset-top));gap:9px;padding:env(safe-area-inset-top) 10px 0}
+      .desktop-sidebar-toggle{display:none}
+      .mobile-menu-button{display:grid;width:42px;height:42px;flex:none}
+      .brand{min-width:0;flex:1;gap:8px}
+      .brandmark{width:36px;height:36px;font-size:11px}
+      .brand-copy strong{font-size:16px}
+      .brand-copy small{display:none}
+      .connection{min-height:38px;gap:7px;padding:0 8px;font-size:13px}
+      .connection i{width:8px;height:8px}
+      .topbar .icon-button#reload-current{width:40px;height:40px}
+      .workspace{min-height:0;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);overflow:hidden}
+      .sidebar{position:fixed;z-index:32;inset-block:0;inset-inline-start:0;width:min(360px,88vw);height:100dvh;max-height:none;transform:translateX(106%);transition:transform .24s cubic-bezier(.2,.8,.2,1);border:0;border-inline-end:1px solid var(--line);box-shadow:0 20px 64px #000a}
+      .sidebar.is-open{transform:translateX(0)}
+      .drawer-backdrop{position:fixed;z-index:31;inset:0;display:block;border:0;background:#0009;opacity:0;visibility:hidden;transition:opacity .22s,visibility .22s}
+      .drawer-backdrop.is-open{opacity:1;visibility:visible}
+      .sidebar-head{padding:16px 14px 12px}
+      .sidebar-title{font-size:16px}
+      .sidebar-hint{display:block;font-size:14px;margin-bottom:12px}
+      .nav-list{display:block;overflow:auto;padding:8px 12px 24px;overscroll-behavior:contain}
+      .nav-group{min-width:0;padding:8px 0 12px}
+      .nav-group+.nav-group{padding-inline-start:0;border-top:1px solid #ffffff0d;border-inline-start:0}
+      .group-title{margin:0 8px 8px;font-size:14px}
+      .nav-items{display:grid;gap:4px}
+      .nav-item{width:100%;min-width:0;min-height:50px;padding:6px 9px}
+      .nav-icon{width:38px;height:38px}
+      .nav-icon svg{width:20px;height:20px}
+      .nav-label{font-size:15px}
+      .nav-description{display:block;font-size:14px}
+      .nav-state{display:block}
+      .main-panel{min-height:0;grid-template-rows:auto minmax(0,1fr) auto;gap:8px;padding:10px 10px calc(10px + env(safe-area-inset-bottom))}
+      .main-head{min-height:58px;gap:8px;padding:0 2px}
+      .mobile-back-button{display:flex;min-height:42px}
+      .main-eyebrow{font-size:12px}
+      .main-heading h1{font-size:20px}
+      .main-heading p{font-size:14px}
+      .page-state,.statusbar-note{display:none}
+      .frame-shell{min-height:0;border-radius:12px}
+      .statusbar{min-height:30px;flex-wrap:wrap;align-items:center;row-gap:2px;gap:4px;font-size:12px;padding:3px 4px}
+      .statusbar-main{order:2;flex:1 1 100%;min-height:28px;gap:7px}
+      .statusbar-main #wsm-smart-cache-status{max-width:min(300px,38vw)}
+      .statusbar-main #wsm-smart-cache-state{max-width:140px}
+      .statusbar .wsm-sync-status{max-width:47vw;min-height:27px;gap:4px;padding:3px 6px;font-size:9px}
+      .statusbar .wsm-sync-label{max-width:68px}
+      .statusbar .wsm-last-sync{max-width:86px;padding-inline-start:4px;font-size:8px}
+      .toast{inset-inline-start:10px;bottom:12px;max-width:calc(100vw - 20px)}
+    }
+    @media(max-width:390px){.connection{font-size:12px;padding:0 6px}.brand-copy strong{font-size:15px}.main-panel{padding:8px}.mobile-back-button{padding:0 7px}.statusbar{gap:4px;padding:0 2px}.statusbar .wsm-sync-status{max-width:52vw;padding:3px 5px}.statusbar .wsm-last-sync{max-width:62px;font-size:7px}.statusbar .wsm-sync-label{max-width:56px}}
+    /* Hide WSM shell chrome only while the POS route is active. Keep the back control available. */
+    .desktop.is-pos-view{grid-template-rows:minmax(0,1fr)!important}
+    .desktop.is-pos-view .topbar,.desktop.is-pos-view .sidebar,.desktop.is-pos-view .drawer-backdrop,.desktop.is-pos-view .mobile-menu-button,.desktop.is-pos-view .statusbar{display:none!important}
+    .desktop.is-pos-view .workspace{width:100%!important;max-width:100%!important;margin:0!important;grid-template-columns:minmax(0,1fr)!important;grid-template-rows:minmax(0,1fr)!important}
+    .desktop.is-pos-view .main-panel{width:100%!important;max-width:100%!important;min-width:0!important;min-height:0!important;margin:0!important;padding:0!important;gap:0!important;grid-template-rows:auto minmax(0,1fr)!important}
+    .desktop.is-pos-view .main-head{min-height:0!important;padding:0!important;border:0!important}
+    .desktop.is-pos-view .main-heading,.desktop.is-pos-view .head-actions{display:none!important}
+    .desktop.is-pos-view .mobile-back-button{display:flex!important}
+    .desktop.is-pos-view .frame-shell{width:100%!important;max-width:100%!important;min-width:0!important;min-height:0!important;height:100%!important;border:0!important;border-radius:0!important;box-shadow:none!important}
+    .desktop.is-pos-view #app-frame{display:block!important;width:100%!important;max-width:100%!important;height:100%!important;border:0!important}
+    
+    /* Attendance shares the focused, sidebar-free shell used by the POS. */
+    .desktop.is-attendance-view{grid-template-rows:minmax(0,1fr)!important}
+    .desktop.is-attendance-view .topbar,.desktop.is-attendance-view .sidebar,.desktop.is-attendance-view .drawer-backdrop,.desktop.is-attendance-view .mobile-menu-button,.desktop.is-attendance-view .statusbar{display:none!important}
+    .desktop.is-attendance-view .workspace{width:100%!important;max-width:100%!important;margin:0!important;grid-template-columns:minmax(0,1fr)!important;grid-template-rows:minmax(0,1fr)!important}
+    .desktop.is-attendance-view .main-panel{width:100%!important;max-width:100%!important;min-width:0!important;min-height:0!important;margin:0!important;padding:0!important;gap:0!important;grid-template-rows:auto minmax(0,1fr)!important}
+    .desktop.is-attendance-view .main-head{min-height:0!important;padding:0!important;border:0!important}
+    .desktop.is-attendance-view .main-heading,.desktop.is-attendance-view .head-actions{display:none!important}
+    .desktop.is-attendance-view .mobile-back-button{display:flex!important}
+    .desktop.is-attendance-view .frame-shell{width:100%!important;max-width:100%!important;min-width:0!important;min-height:0!important;height:100%!important;border:0!important;border-radius:0!important;box-shadow:none!important}
+    .desktop.is-attendance-view #app-frame{display:block!important;width:100%!important;max-width:100%!important;height:100%!important;border:0!important}
+    /* Club views render their own unified header inside the app frame. Hide the shell's second header; retain a floating global-menu control on mobile. */
+    /* Keep the club workspace in the second grid row after removing the duplicate shell header. */
+    .desktop.club-content-active{grid-template-rows:0 minmax(0,1fr)!important}
+    .desktop.club-content-active .workspace{grid-row:2}
+    .desktop.club-content-active .topbar{display:none!important}
+    /* Keep the real site-wide sidebar control available above the club workspace on desktop. */
+    @media(min-width:761px){
+      .desktop.club-content-active .topbar{display:block!important;position:fixed!important;top:10px!important;right:10px!important;left:auto!important;width:44px!important;height:44px!important;min-height:44px!important;padding:0!important;border:0!important;overflow:visible!important;background:transparent!important;box-shadow:none!important;z-index:130!important}
+      .desktop.club-content-active .topbar>*:not(#desktop-sidebar-toggle){display:none!important}
+      .desktop.club-content-active #desktop-sidebar-toggle{display:grid!important;position:static!important;width:44px!important;height:44px!important;min-height:44px!important}
+    }
+    @media(max-width:760px){
+      /* Keep the global hamburger in a real, in-flow mobile header on club routes. A fixed button
+         inside the zero-sized topbar can inherit an offset containing block and leave the viewport. */
+      .desktop.club-content-active{grid-template-rows:calc(58px + env(safe-area-inset-top)) minmax(0,1fr)!important}
+      .desktop.club-content-active .topbar{display:flex!important;position:relative!important;grid-row:1!important;width:100%!important;height:calc(58px + env(safe-area-inset-top))!important;min-height:calc(58px + env(safe-area-inset-top))!important;padding:env(safe-area-inset-top) 10px 0!important;border-bottom:1px solid var(--line)!important;overflow:visible!important;background:rgba(20,26,44,.78)!important;box-shadow:none!important}
+      .desktop.club-content-active .topbar>*:not(#mobile-menu){display:none!important}
+      .desktop.club-content-active #mobile-menu{display:grid!important;position:static!important;inset:auto!important;z-index:120!important;width:44px!important;height:44px!important;flex:none!important}
+    }
+    /* Remove the duplicate title row on club views; let the embedded content fill the panel. */
+    .desktop.club-content-active .main-panel{position:relative!important;display:grid!important;grid-template-rows:minmax(0,1fr)!important;gap:0!important;margin:0!important;padding:0!important;min-height:0!important;overflow:hidden!important}
+    .desktop.club-content-active .main-head{display:none!important}
+    .desktop.club-content-active .frame-shell{width:100%!important;height:100%!important;min-width:0!important;min-height:0!important;margin:0!important;border:0!important;border-radius:0!important;box-shadow:none!important}
+    .desktop.club-content-active #app-frame{display:block!important;width:100%!important;height:100%!important;min-height:0!important}
+    .desktop.club-content-active.is-pos-view .main-head,.desktop.club-content-active.is-attendance-view .main-head{display:block!important;position:absolute!important;inset:0 auto auto 0!important;z-index:90!important;width:100%!important;height:0!important;min-height:0!important;margin:0!important;padding:0!important;overflow:visible!important;pointer-events:none!important}
+    .desktop.club-content-active.is-pos-view .mobile-back-button,.desktop.club-content-active.is-attendance-view .mobile-back-button{display:flex!important;position:absolute!important;top:calc(8px + env(safe-area-inset-top))!important;right:8px!important;left:auto!important;z-index:1!important;min-height:36px!important;pointer-events:auto!important}
+    .desktop.club-content-active.is-pos-view .main-heading,.desktop.club-content-active.is-pos-view .head-actions,.desktop.club-content-active.is-attendance-view .main-heading,.desktop.club-content-active.is-attendance-view .head-actions{display:none!important}
+    /* POS content already owns its message/notification controls; remove the redundant shell header overlay. */
+    .desktop.club-content-active.is-pos-view .main-head{display:none!important}
+    /* Collapse the repeated title/state box on every non-club tab, keeping the app controls above. */
+    .desktop:not(.club-content-active) .main-panel{grid-template-rows:minmax(0,1fr) auto!important;gap:0!important;padding-top:0!important}
+    .desktop:not(.club-content-active) .main-head{display:none!important}
+    .desktop:not(.club-content-active) .main-heading,.desktop:not(.club-content-active) .head-actions{display:none!important}
+    /* On mobile, retain only the back control in a slim 42px row; no title or status box remains. */
+    body.mobile-shell .desktop:not(.club-content-active) .main-panel{grid-template-rows:42px minmax(0,1fr) auto!important}
+    body.mobile-shell .desktop:not(.club-content-active) .main-head{display:flex!important;align-items:center!important;min-height:42px!important;height:42px!important;margin:0!important;padding:0 2px!important;overflow:visible!important}
+    body.mobile-shell .desktop:not(.club-content-active) .mobile-back-button{display:flex!important;position:static!important;top:auto!important;right:auto!important;left:auto!important;min-height:42px!important;pointer-events:auto!important}
+    @media(max-width:760px){
+      .desktop:not(.club-content-active) .main-panel{grid-template-rows:42px minmax(0,1fr) auto!important}
+      .desktop:not(.club-content-active) .main-head{display:flex!important;align-items:center!important;min-height:42px!important;height:42px!important;margin:0!important;padding:0 2px!important;overflow:visible!important}
+      .desktop:not(.club-content-active) .mobile-back-button{display:flex!important;position:static!important;top:auto!important;right:auto!important;left:auto!important;min-height:42px!important;pointer-events:auto!important}
+    }
+    /* Responsive shell chrome for web, PWA and Tauri: remove duplicate shell controls and surface sync in the top bar. */
+    .sidebar-head,.statusbar,.topbar #network-status{display:none!important}
+    .topbar .wsm-sync-status{position:static!important;inset:auto!important;bottom:auto!important;left:auto!important;right:auto!important;z-index:auto!important;display:flex!important;align-items:center!important;justify-content:center!important;gap:6px!important;flex:0 1 auto!important;margin:0!important;min-width:0!important;max-width:min(360px,40vw)!important;min-height:36px!important;overflow:hidden!important;box-sizing:border-box!important;padding:5px 9px!important;border:1px solid #25c47b55!important;border-radius:10px!important;background:#10251e!important;color:#69e3a6!important;direction:rtl!important;white-space:nowrap!important;font:700 11px/1.2 Tahoma,Arial,sans-serif!important;cursor:pointer!important;appearance:none!important;-webkit-appearance:none!important}
+    .topbar .wsm-sync-status.is-offline{border-color:#f59e0b77!important;background:#2b2113!important;color:#ffbf69!important}
+    .topbar .wsm-sync-status.has-failures{border-color:#fb7185aa!important;background:#351b20!important;color:#ff8b9b!important}
+    .topbar .wsm-sync-icon{width:15px!important;height:15px!important;display:grid!important;place-items:center!important;flex:none!important}
+    .topbar .wsm-sync-icon svg{display:block!important;width:15px!important;height:15px!important;fill:none!important;stroke:currentColor!important;stroke-width:2!important;stroke-linecap:round!important;stroke-linejoin:round!important}
+    .topbar .wsm-sync-icon-offline{display:none!important}
+    .topbar .wsm-sync-status.is-offline .wsm-sync-icon-online{display:none!important}
+    .topbar .wsm-sync-status.is-offline .wsm-sync-icon-offline{display:grid!important}
+    .topbar .wsm-sync-spinner{display:none!important;width:13px!important;height:13px!important;flex:none!important;border:2px solid currentColor!important;border-left-color:transparent!important;border-radius:50%!important;animation:spin .8s linear infinite!important}
+    .topbar .wsm-sync-status.is-syncing .wsm-sync-spinner{display:inline-block!important}
+    .topbar .wsm-sync-status.is-syncing .wsm-sync-icon{display:none!important}
+    .topbar .wsm-sync-label{max-width:116px!important;overflow:hidden!important;text-overflow:ellipsis!important}
+    .topbar .wsm-last-sync{max-width:140px!important;overflow:hidden!important;text-overflow:ellipsis!important;border-inline-start:1px solid currentColor!important;padding-inline-start:6px!important;opacity:.8!important;font-size:10px!important;font-weight:600!important}
+    .topbar .wsm-sync-pending{display:inline-flex!important;align-items:center!important;gap:3px!important;margin-inline-start:2px!important;padding:2px 5px!important;border:1px solid #f0b42955!important;border-radius:999px!important;background:#3a2b10!important;color:#ffd778!important;font-size:9px!important;font-weight:800!important}
+    .topbar .wsm-sync-pending[hidden]{display:none!important}
+    @media(max-width:1180px){.topbar{gap:10px;padding-inline:14px}.topbar .wsm-sync-status{max-width:min(320px,34vw)!important;min-height:34px!important;padding:4px 7px!important;font-size:10px!important}.topbar .wsm-sync-label{max-width:90px!important}.topbar .wsm-last-sync{max-width:100px!important;font-size:9px!important}}
+    @media(max-width:900px){.topbar .wsm-sync-status{max-width:30vw!important;gap:4px!important;padding:3px 6px!important}.topbar .wsm-sync-label{max-width:60px!important}.topbar .wsm-last-sync{max-width:72px!important}}
+    @media(max-width:760px){.topbar{gap:6px;padding-inline:8px}.topbar .topbar-spacer{display:none!important}.topbar .brand{flex:1 1 0;min-width:0}.topbar .brand-copy{min-width:0}.topbar .wsm-sync-status{max-width:clamp(96px,30vw,150px)!important;gap:4px!important;padding:3px 5px!important;min-height:32px!important;font-size:9px!important}.topbar .wsm-sync-label{max-width:50px!important}.topbar .wsm-last-sync{display:none!important}.topbar .wsm-sync-pending{gap:2px!important;padding:1px 4px!important;font-size:8px!important}}
+    @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important}}
+    /* Tauri viewport sizing: keep the outer shell and embedded content inside the WebView height. */
+    body.is-tauri{box-sizing:border-box;height:100vh!important;height:100dvh!important;min-height:0!important;max-height:100dvh!important;overflow:hidden!important}
+    body.is-tauri .desktop{box-sizing:border-box;height:100vh!important;height:100dvh!important;min-height:0!important;max-height:100dvh!important;overflow:hidden!important}
+    /* Phase 13+ Global UI/UX Layout Standardization: slim header/footer, compact sidebar, maximum workspace, zero horizontal overflow */
+    .desktop{grid-template-rows:48px minmax(0,1fr)}
+    .topbar{height:48px;min-height:48px;gap:12px;padding:0 14px}
+    .brand{min-width:190px;gap:10px}
+    .brandmark{width:34px;height:34px;border-radius:10px;font-size:12px}
+    .brand-copy strong{font-size:15px}
+    .brand-copy small{font-size:12px}
+    .icon-button{width:36px;height:36px;border-radius:10px}
+    .icon-button svg{width:18px;height:18px}
+    .workspace{grid-template-columns:236px minmax(0,1fr)}
+    .nav-list{padding:8px 8px 14px}
+    .nav-group{padding:6px 0 8px}
+    .group-title{margin:0 6px 5px;font-size:12px}
+    .group-title button{min-height:30px}
+    .nav-item{min-height:36px;gap:8px;padding:3px 8px;border-radius:10px}
+    .nav-icon{width:30px;height:30px;border-radius:9px}
+    .nav-icon svg{width:16px;height:16px}
+    .nav-label{font-size:13px;line-height:1.2}
+    .nav-description{font-size:11px;line-height:1.15}
+    .main-panel{padding:8px 10px 8px;gap:6px}
+    .topbar .wsm-sync-status{min-height:32px!important;padding:3px 8px!important}
+    @media(min-width:761px){body.is-tauri .desktop{grid-template-rows:48px minmax(0,1fr)!important}body.is-tauri .topbar{box-sizing:border-box;height:48px!important;min-height:48px!important;max-height:48px!important}}
+    @media(max-width:1180px){.workspace{grid-template-columns:216px minmax(0,1fr)}}
+    @media(max-width:900px){.desktop{grid-template-rows:46px minmax(0,1fr)}.workspace{grid-template-columns:204px minmax(0,1fr)}.main-panel{padding:6px}}
+    @media(max-width:760px){
+      .desktop{grid-template-rows:calc(46px + env(safe-area-inset-top)) minmax(0,1fr)!important}
+      .topbar{height:calc(46px + env(safe-area-inset-top))!important;min-height:calc(46px + env(safe-area-inset-top))!important;padding:env(safe-area-inset-top) 8px 0!important}
+      .mobile-menu-button,.topbar .icon-button#reload-current{width:34px!important;height:34px!important}
+      .brandmark{width:30px;height:30px;font-size:10px}
+      .brand-copy strong{font-size:14px}
+      body.mobile-shell .desktop:not(.club-content-active) .main-panel,.desktop:not(.club-content-active) .main-panel{grid-template-rows:36px minmax(0,1fr) auto!important;padding:4px 6px calc(6px + env(safe-area-inset-bottom))!important}
+      body.mobile-shell .desktop:not(.club-content-active) .main-head,.desktop:not(.club-content-active) .main-head{min-height:36px!important;height:36px!important}
+      body.mobile-shell .desktop:not(.club-content-active) .mobile-back-button,.desktop:not(.club-content-active) .mobile-back-button{min-height:34px!important;font-size:12px!important;padding:0 8px!important}
+    }
+    body.is-tauri .workspace{box-sizing:border-box;min-width:0!important;min-height:0!important;max-height:100%!important;overflow:hidden!important}
+    body.is-tauri .main-panel{box-sizing:border-box;min-width:0!important;min-height:0!important;max-height:100%!important;overflow:hidden!important}
+    body.is-tauri .frame-shell{box-sizing:border-box;min-width:0!important;min-height:0!important;max-height:100%!important;overflow:hidden!important}
+    body.is-tauri .app-frame{display:block!important;width:100%!important;height:100%!important;min-width:0!important;min-height:0!important;max-height:100%!important}
+    @media print{
+      .topbar,.sidebar,.drawer-backdrop{display:none!important}
+      html,body,.desktop,.workspace,.stage,.app-frame{display:block!important;width:100%!important;height:auto!important;min-height:0!important;max-height:none!important;overflow:visible!important;background:#fff!important;border:0!important;margin:0!important;padding:0!important;box-shadow:none!important}
+    }
+
+/* Phase 28 responsive shell correction: prevent the 204px tablet sidebar column from overriding the mobile drawer layout. */
+@media(max-width:760px){.workspace{grid-template-columns:minmax(0,1fr)!important;grid-template-rows:minmax(0,1fr)!important}.sidebar{grid-column:auto!important}.main-panel,.frame-shell,#app-frame{min-width:0!important;width:100%!important;max-width:100%!important}.mobile-menu-button,.topbar .icon-button#reload-current{width:44px!important;height:44px!important}.mobile-back-button{min-height:44px!important;height:44px!important}.topbar .wsm-sync-status{min-height:44px!important}}
+  </style>
+  <style id="wsm-phase28-desktop-beautification">
+/* Phase 28 · desktop admin shell · visual-only Dark Glass layer */
+:root{color-scheme:dark;--bg:#0B0F1A;--panel:rgba(20,26,44,.72);--panel-solid:#141A2C;--panel-2:#1B2440;--line:rgba(226,232,240,.10);--text:#F8FAFC;--muted:#A7B1C4;--accent:#6366F1;--teal:#6366F1;--teal-soft:rgba(99,102,241,.16);--success:#10B981;--warning:#F59E0B;--danger:#EF4444;font-family:'Vazirmatn',Tahoma,'Segoe UI',sans-serif}
+html,body{background:#0B0F1A!important;color:#F8FAFC!important}body{background-image:radial-gradient(ellipse 78% 58% at 92% -16%,rgba(99,102,241,.17),transparent 70%),radial-gradient(ellipse 48% 38% at 5% 76%,rgba(16,185,129,.045),transparent 72%);font-family:'Vazirmatn',Tahoma,'Segoe UI',sans-serif!important}.desktop{background:transparent!important}
+.topbar{height:70px;padding:0 20px;background:rgba(20,26,44,.78)!important;border-bottom:1px solid rgba(255,255,255,.08)!important;box-shadow:0 8px 28px rgba(0,0,0,.16);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}.brandmark{border-color:rgba(129,140,248,.34)!important;border-radius:15px!important;background:linear-gradient(145deg,#6366F1,#818CF8)!important;color:#fff!important;box-shadow:0 8px 24px rgba(99,102,241,.23)!important}.brand-copy strong{color:#F8FAFC}.brand-copy small{color:#A7B1C4}.connection{border-color:rgba(255,255,255,.10)!important;border-radius:14px!important;background:rgba(20,26,44,.64)!important;color:#A7B1C4!important;-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}.connection i,.status-dot{background:#10B981!important;box-shadow:0 0 0 4px rgba(16,185,129,.14)!important}.connection.is-offline{border-color:rgba(245,158,11,.34)!important;background:rgba(245,158,11,.09)!important;color:#FCD34D!important}.connection.is-offline i{background:#F59E0B!important;box-shadow:0 0 0 4px rgba(245,158,11,.14)!important}
+.icon-button{border-color:rgba(255,255,255,.10)!important;border-radius:14px!important;background:rgba(20,26,44,.74)!important;color:#E2E8F0!important;-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}.icon-button:hover{border-color:rgba(129,140,248,.42)!important;background:rgba(99,102,241,.12)!important;color:#C7D2FE!important}.icon-button:focus-visible,.nav-item:focus-visible{outline-color:#A5B4FC!important}.workspace{background:transparent}.sidebar{border-color:rgba(255,255,255,.08)!important;background:rgba(20,26,44,.72)!important;-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}.sidebar-head{border-color:rgba(255,255,255,.07)!important}.sidebar-title{color:#F8FAFC}.sidebar-hint{color:#A7B1C4}.search-box{border-color:rgba(255,255,255,.1)!important;border-radius:14px!important;background:rgba(11,15,26,.62)!important}.search-box:focus-within{border-color:rgba(129,140,248,.54)!important;box-shadow:0 0 0 3px rgba(99,102,241,.14)!important}.search-box input{color:#F8FAFC}.search-box input::placeholder{color:#8591A7}.nav-list{scrollbar-color:rgba(148,163,184,.24) transparent}.nav-group+.nav-group{border-color:rgba(255,255,255,.07)!important}.group-title{color:#A7B1C4}.group-title:before{background:#6366F1!important}.nav-item{min-height:52px;border-radius:15px!important;color:#E2E8F0!important}.nav-item:hover{border-color:rgba(129,140,248,.18)!important;background:rgba(99,102,241,.07)!important}.nav-item.is-active{border-color:rgba(129,140,248,.28)!important;background:rgba(99,102,241,.16)!important;box-shadow:inset 0 0 0 1px rgba(129,140,248,.045)}.nav-icon{border-color:rgba(255,255,255,.07)!important;border-radius:13px!important;background:rgba(255,255,255,.045)!important;color:#A7B1C4!important}.nav-item.is-active .nav-icon,.nav-item.is-open .nav-icon{border-color:rgba(129,140,248,.3)!important;background:rgba(99,102,241,.18)!important;color:#C7D2FE!important}.nav-state{background:#6366F1!important;box-shadow:0 0 0 4px rgba(99,102,241,.14)!important}.sidebar-footer{border-color:rgba(255,255,255,.08)!important}.app-frame{border:1px solid rgba(255,255,255,.07);border-radius:20px!important;background:#0B0F1A!important;box-shadow:0 18px 48px rgba(0,0,0,.22)}.statusbar{background:rgba(20,26,44,.74)!important;border-color:rgba(255,255,255,.08)!important;color:#A7B1C4!important}
+.topbar .wsm-sync-status{border-color:rgba(16,185,129,.3)!important;background:rgba(16,185,129,.09)!important;color:#6EE7B7!important}.topbar .wsm-sync-status.is-offline{border-color:rgba(245,158,11,.32)!important;background:rgba(245,158,11,.09)!important;color:#FCD34D!important}.topbar .wsm-sync-status.has-failures{border-color:rgba(239,68,68,.32)!important;background:rgba(239,68,68,.09)!important;color:#FCA5A5!important}.topbar .wsm-sync-pending{border-color:rgba(245,158,11,.3)!important;background:rgba(245,158,11,.10)!important;color:#FCD34D!important}
+button,input{font-family:inherit}button:focus-visible{outline:2px solid #A5B4FC;outline-offset:2px}.drawer-backdrop{background:rgba(4,7,16,.68)!important;-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px)}
+@media(max-width:760px){.topbar{height:58px;min-height:58px;padding:0 10px;gap:8px}.brand{min-width:0;gap:8px}.brandmark{width:34px;height:34px;border-radius:12px!important}.brand-copy strong{font-size:14px}.brand-copy small{font-size:10px}.connection{min-height:34px;padding:0 8px;font-size:11px}.icon-button{width:38px;height:38px;min-width:38px;border-radius:12px!important}.workspace{background:transparent}.app-frame{border-radius:0!important;border:0}.sidebar{background:rgba(20,26,44,.96)!important;-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}}
+@media(prefers-reduced-motion:reduce){.desktop *, .desktop *:before,.desktop *:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+  </style>
+<style id="wsm-global-header-actions-style">.topbar .global-header-icon{position:relative;flex:none;min-width:44px;min-height:44px}.topbar .global-header-icon[hidden],.topbar .global-header-badge[hidden]{display:none!important}.topbar .global-header-icon.is-pending{color:#ff4d61!important;background:#ff3b4f29!important;border-color:#ff3b4f80!important}.topbar .global-header-badge{position:absolute;top:-6px;right:-5px;min-width:17px;padding:0 3px;border-radius:10px;background:#ef3340;color:#fff;font:700 11px/17px Tahoma;text-align:center}@media(max-width:760px){.topbar .global-header-icon{width:44px!important;height:44px!important;min-width:44px!important}}@media(max-width:480px){.topbar{gap:3px!important}.topbar .brand{flex:0 0 auto!important;min-width:0!important}.topbar .brand-copy{display:none!important}.topbar .wsm-sync-status{min-width:0!important;max-width:76px!important;overflow:hidden}.topbar .wsm-sync-label{max-width:40px!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}</style>
+<style id="wsm-ui-2324-desktop">.nav-icon svg{width:18px!important;height:18px!important}@media(max-width:760px){.nav-label,.nav-description,.group-title,.sidebar-hint,.search-box input,.brandmark,.wsm-sync-status,.wsm-sync-label{font-size:12px!important}}
+/* Shared buffet entry must survive club/POS/attendance's compact shell. */
+.desktop.club-content-active{grid-template-rows:calc(58px + env(safe-area-inset-top)) minmax(0,1fr)!important}
+.desktop.club-content-active .topbar{display:flex!important;position:relative!important;grid-row:1!important;inset:auto!important;top:0!important;right:0!important;width:100%!important;height:calc(58px + env(safe-area-inset-top))!important;min-height:58px!important;padding:env(safe-area-inset-top) 12px 0!important;gap:8px!important;border-bottom:1px solid var(--line)!important;background:#141a2c!important;box-sizing:border-box!important;z-index:130!important}
+.desktop.club-content-active .topbar #global-buffet:not([hidden]){display:inline-flex!important;align-items:center;justify-content:center}
+.desktop.club-content-active .topbar .topbar-spacer{display:block!important;flex:1!important}
+@media(max-width:480px){.topbar .brand{display:none!important}.topbar .connection{max-width:62px!important;min-width:0!important;overflow:hidden;font-size:10px!important;padding-inline:3px!important}.topbar{padding-inline:8px!important}}
+</style>
+  <link rel="stylesheet" crossorigin href="/wp-content/plugins/wp-store-manager/wsm-app/assets/desktop-BtmGuwj9.css">
+</head>
+<body>
+  <script>
+    (()=>{const host=String(location.hostname||'').toLowerCase(),isTauri=!!window.__TAURI__||location.protocol==='tauri:'||host==='tauri.localhost'||host==='localhost.tauri'||host.endsWith('.tauri.localhost');if(isTauri)document.body.classList.add('is-tauri');const isMobile=window.matchMedia('(max-width: 760px)').matches||/(Android|iPhone|iPad|iPod|Mobile|IEMobile|Opera Mini)/i.test(navigator.userAgent);if(isMobile){document.body.classList.add('mobile-shell');return}try{if(window.localStorage.getItem('wsm.desktop.sidebarCollapsed')==='1')document.body.classList.add('sidebar-collapsed')}catch(error){}})();
+  </script>
+  <div class="desktop">
+    <header class="topbar">
+      <button class="icon-button desktop-sidebar-toggle" id="desktop-sidebar-toggle" type="button" title="بستن نوار کناری" aria-label="بستن نوار کناری" aria-expanded="true" aria-controls="sidebar"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="tabler-icon tabler-icon-menu-2" aria-hidden="true"><path d="M4 6l16 0"></path><path d="M4 12l16 0"></path><path d="M4 18l16 0"></path></svg></button>
+      <button class="icon-button mobile-menu-button" id="mobile-menu" type="button" aria-label="باز کردن فهرست" aria-expanded="false" aria-controls="sidebar"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="tabler-icon tabler-icon-menu-2" aria-hidden="true"><path d="M4 6l16 0"></path><path d="M4 12l16 0"></path><path d="M4 18l16 0"></path></svg></button>
+      <div class="brand" aria-label="میزکار مدیر فروشگاه">
+        <span class="brandmark">WSM</span>
+        <span class="brand-copy"><strong>میزکار یکپارچه</strong><small>فروشگاه ووکامرس و باشگاه</small></span>
+      </div>
+      <div class="topbar-spacer"></div>
+      <button class="connection" id="network-status" type="button" aria-live="polite" title="وضعیت اتصال">
+        <i aria-hidden="true"></i><span>در حال بررسی اتصال…</span>
+      </button>
+      <button class="icon-button global-header-icon" id="global-buffet" type="button" aria-label="سفارش‌های بوفه" title="سفارش‌های بوفه" aria-haspopup="dialog" aria-expanded="false" hidden><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="tabler-icon tabler-icon-shopping-cart" aria-hidden="true"><path d="M4 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"></path><path d="M15 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"></path><path d="M17 17h-11v-14h-2"></path><path d="M6 5l14 1l-1 7h-13"></path></svg><span class="global-header-badge" id="global-buffet-count" hidden>0</span></button>
+      <button class="icon-button global-header-icon" id="global-notifications" type="button" aria-label="اعلان‌های باشگاه" title="اعلان‌های باشگاه" hidden><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="tabler-icon tabler-icon-bell" aria-hidden="true"><path d="M10 5a2 2 0 1 1 4 0a7 7 0 0 1 4 6v3a4 4 0 0 0 2 3h-16a4 4 0 0 0 2 -3v-3a7 7 0 0 1 4 -6"></path><path d="M9 17v1a3 3 0 0 0 6 0v-1"></path></svg></button>
+      <button class="icon-button global-header-icon" id="global-messages" type="button" aria-label="پیام‌های داخلی" title="پیام‌های داخلی" hidden><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="tabler-icon tabler-icon-message" aria-hidden="true"><path d="M8 9h8"></path><path d="M8 13h6"></path><path d="M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-5l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12"></path></svg></button>
+      <button class="icon-button" id="reload-current" type="button" title="بارگذاری دوبارهٔ بخش فعال" aria-label="بارگذاری دوبارهٔ بخش فعال">
+        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="tabler-icon tabler-icon-refresh" aria-hidden="true"><path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4"></path><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"></path></svg>
+      </button>
+    </header>
+    <div class="workspace" id="workspace">
+      <button class="drawer-backdrop" id="drawer-backdrop" type="button" aria-label="بستن منوی کناری" tabindex="-1"></button>
+      <aside class="sidebar" id="sidebar" aria-label="منوی اصلی یکپارچه">
+        <div class="sidebar-head">
+          <h2 class="sidebar-title">بخش‌های سامانه</h2>
+          <p class="sidebar-hint">دسترسی واحد به فروشگاه و مدیریت باشگاه</p>
+          <label class="search-box" for="app-search">
+            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="tabler-icon tabler-icon-search" aria-hidden="true"><path d="M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0"></path><path d="M21 21l-6 -6"></path></svg>
+            <input id="app-search" type="search" autocomplete="off" placeholder="جست‌وجوی بخش…" aria-label="جست‌وجوی منو">
+          </label>
+        </div>
+        <nav class="nav-list" id="apps" aria-label="بخش‌ها"></nav>
+      </aside>
+      <main class="main-panel">
+        <header class="main-head">
+          <button class="icon-button mobile-back-button" id="mobile-back" type="button" title="بازگشت به بخش قبل" aria-label="بازگشت به بخش قبل"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="tabler-icon tabler-icon-arrow-left" aria-hidden="true"><path d="M5 12l14 0"></path><path d="M5 12l6 6"></path><path d="M5 12l6 -6"></path></svg><span>بازگشت</span></button>
+          <div class="main-heading">
+            <p class="main-eyebrow">پنجرهٔ اصلی</p>
+            <h1 id="page-title">داشبورد سایت</h1>
+            <p id="page-description">مدیریت فروشگاه اینترنتی ووکامرس</p>
+          </div>
+          <div class="head-actions"><span class="page-state"><i class="status-dot" aria-hidden="true"></i><span id="page-state-text">در حال بارگذاری</span></span></div>
+        </header>
+        <section class="frame-shell" aria-label="محتوای بخش انتخاب‌شده">
+          <div class="frame-loading" id="frame-loading"><div><div class="loader"></div><span>در حال بارگذاری بخش…</span></div></div>
+          <iframe class="app-frame" id="app-frame" title="محتوای مدیر فروشگاه" referrerpolicy="same-origin" allow="clipboard-read; clipboard-write; fullscreen"></iframe>
+        </section>
+        <footer class="statusbar">
+          <button class="wsm-sync-status is-online" id="wsm-sync-status" type="button" data-online="true" data-pending="0" data-failed="0" aria-label="وضعیت شبکه، آنلاین" aria-live="polite" aria-atomic="true" title="وضعیت اتصال و صف ارسال — برای همگام‌سازی کلیک کنید">
+            <span class="wsm-sync-icon wsm-sync-icon-online" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="tabler-icon tabler-icon-wifi" aria-hidden="true"><path d="M12 18l.01 0"></path><path d="M9.172 15.172a4 4 0 0 1 5.656 0"></path><path d="M6.343 12.343a8 8 0 0 1 11.314 0"></path><path d="M3.515 9.515c4.686 -4.687 12.284 -4.687 17 0"></path></svg></span>
+            <span class="wsm-sync-icon wsm-sync-icon-offline" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="tabler-icon tabler-icon-wifi-off" aria-hidden="true"><path d="M12 18l.01 0"></path><path d="M9.172 15.172a4 4 0 0 1 5.656 0"></path><path d="M6.343 12.343a7.963 7.963 0 0 1 3.864 -2.14m4.163 .155a7.965 7.965 0 0 1 3.287 2"></path><path d="M3.515 9.515a12 12 0 0 1 3.544 -2.455m3.101 -.92a12 12 0 0 1 10.325 3.374"></path><path d="M3 3l18 18"></path></svg></span>
+            <span class="wsm-sync-spinner" aria-hidden="true"></span>
+            <span class="wsm-sync-label" id="wsm-sync-label">در حال دریافت…</span>
+            <span class="wsm-last-sync" id="wsm-last-sync-time" title="زمان آخرین همگام‌سازی موفق">هنوز سینک نشده</span>
+            <span class="wsm-sync-pending" id="wsm-sync-pending" hidden><b id="wsm-sync-pending-count">0</b><span id="wsm-sync-pending-label">مورد در صف</span></span>
+          </button>
+          <div class="statusbar-main" id="statusbar-main"><i class="status-dot" aria-hidden="true"></i><span id="status-message">POS و ورود/خروج در دسکتاپ پنجرهٔ مستقل و در موبایل همین‌جا باز می‌شوند.</span></div>
+        </footer>
+      </main>
+    </div>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </div>
+<script>
+(()=>{'use strict';
+const $=selector=>document.querySelector(selector);
+{const topbar=$('.topbar'),badge=$('#wsm-sync-status'),anchor=$('#reload-current');if(topbar&&badge){if(anchor&&anchor.parentElement===topbar)topbar.insertBefore(badge,anchor);else topbar.appendChild(badge)}}
+// Generated from @tabler/icons-react 3.51.0 (MIT).
+const iconPaths={
+  "dashboard": "<path d=\"M5 4h4a1 1 0 0 1 1 1v6a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-6a1 1 0 0 1 1 -1\"></path><path d=\"M5 16h4a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1\"></path><path d=\"M15 12h4a1 1 0 0 1 1 1v6a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-6a1 1 0 0 1 1 -1\"></path><path d=\"M15 4h4a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-2a1 1 0 0 1 1 -1\"></path>",
+  "club": "<path d=\"M10 13a2 2 0 1 0 4 0a2 2 0 0 0 -4 0\"></path><path d=\"M8 21v-1a2 2 0 0 1 2 -2h4a2 2 0 0 1 2 2v1\"></path><path d=\"M15 5a2 2 0 1 0 4 0a2 2 0 0 0 -4 0\"></path><path d=\"M17 10h2a2 2 0 0 1 2 2v1\"></path><path d=\"M5 5a2 2 0 1 0 4 0a2 2 0 0 0 -4 0\"></path><path d=\"M3 13v-1a2 2 0 0 1 2 -2h2\"></path>",
+  "pos": "<path d=\"M6.331 8h11.339a2 2 0 0 1 1.977 2.304l-1.255 8.152a3 3 0 0 1 -2.966 2.544h-6.852a3 3 0 0 1 -2.965 -2.544l-1.255 -8.152a2 2 0 0 1 1.977 -2.304\"></path><path d=\"M9 11v-5a3 3 0 0 1 6 0v5\"></path>",
+  "products": "<path d=\"M12 4l-8 4l8 4l8 -4l-8 -4\"></path><path d=\"M4 12l8 4l8 -4\"></path><path d=\"M4 16l8 4l8 -4\"></path>",
+  "orders": "<path d=\"M9 5h-2a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-12a2 2 0 0 0 -2 -2h-2\"></path><path d=\"M9 5a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2a2 2 0 0 1 -2 2h-2a2 2 0 0 1 -2 -2\"></path><path d=\"M9 12l.01 0\"></path><path d=\"M13 12l2 0\"></path><path d=\"M9 16l.01 0\"></path><path d=\"M13 16l2 0\"></path>",
+  "invoices": "<path d=\"M5 21v-16a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v16l-3 -2l-2 2l-2 -2l-2 2l-2 -2l-3 2m4 -14h6m-6 4h6m-2 4h2\"></path>",
+  "members": "<path d=\"M5 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0\"></path><path d=\"M3 21v-2a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v2\"></path><path d=\"M16 3.13a4 4 0 0 1 0 7.75\"></path><path d=\"M21 21v-2a4 4 0 0 0 -3 -3.85\"></path>",
+  "plans": "<path d=\"M3 7a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3l0 -10\"></path><path d=\"M7 10a2 2 0 1 0 4 0a2 2 0 1 0 -4 0\"></path><path d=\"M15 8l2 0\"></path><path d=\"M15 12l2 0\"></path><path d=\"M7 16l10 0\"></path>",
+  "attendance": "<path d=\"M3 12h4.5l1.5 -6l4 12l2 -9l1.5 3h4.5\"></path>",
+  "staff": "<path d=\"M12 17.75l-6.172 3.245l1.179 -6.873l-5 -4.867l6.9 -1l3.086 -6.253l3.086 6.253l6.9 1l-5 4.867l1.179 6.873l-6.158 -3.245\"></path>",
+  "finance": "<path d=\"M17 8v-3a1 1 0 0 0 -1 -1h-10a2 2 0 0 0 0 4h12a1 1 0 0 1 1 1v3m0 4v3a1 1 0 0 1 -1 1h-12a2 2 0 0 1 -2 -2v-12\"></path><path d=\"M20 12v4h-4a2 2 0 0 1 0 -4h4\"></path>",
+  "reports": "<path d=\"M3 13a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v6a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -6\"></path><path d=\"M15 9a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -10\"></path><path d=\"M9 5a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v14a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1l0 -14\"></path><path d=\"M4 20h14\"></path>",
+  "directory": "<path d=\"M20 6v12a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2\"></path><path d=\"M10 16h6\"></path><path d=\"M11 11a2 2 0 1 0 4 0a2 2 0 1 0 -4 0\"></path><path d=\"M4 8h3\"></path><path d=\"M4 12h3\"></path><path d=\"M4 16h3\"></path>",
+  "sms": "<path d=\"M8 9h8\"></path><path d=\"M8 13h6\"></path><path d=\"M18 4a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-5l-5 3v-3h-2a3 3 0 0 1 -3 -3v-8a3 3 0 0 1 3 -3h12\"></path>",
+  "users": "<path d=\"M5 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0\"></path><path d=\"M3 21v-2a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v2\"></path><path d=\"M16 3.13a4 4 0 0 1 0 7.75\"></path><path d=\"M21 21v-2a4 4 0 0 0 -3 -3.85\"></path>",
+  "settings": "<path d=\"M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065\"></path><path d=\"M9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0\"></path>",
+  "device": "<path d=\"M3 5a1 1 0 0 1 1 -1h16a1 1 0 0 1 1 1v10a1 1 0 0 1 -1 1h-16a1 1 0 0 1 -1 -1v-10\"></path><path d=\"M7 20h10\"></path><path d=\"M9 16v4\"></path><path d=\"M15 16v4\"></path>",
+  "portal": "<path d=\"M12 3l8 6v10a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-10l8 -6\"></path><path d=\"M9 21v-8h6v8\"></path>",
+  "raffle": "<path d=\"M12 3v18\"></path><path d=\"M3 12h18\"></path><path d=\"M5.64 5.64l12.72 12.72\"></path><path d=\"M18.36 5.64l-12.72 12.72\"></path><circle cx=\"12\" cy=\"12\" r=\"9\"></circle>",
+  "locker": "<rect x=\"5\" y=\"3\" width=\"14\" height=\"18\" rx=\"2\"></rect><path d=\"M9 7h6\"></path><circle cx=\"14\" cy=\"13\" r=\"1\"></circle><path d=\"M14 14v3\"></path>",
+  "profile": "<circle cx=\"12\" cy=\"8\" r=\"4\"></circle><path d=\"M4 21a8 8 0 0 1 16 0\"></path>",
+  "employees": "<path d=\"M8 7a4 4 0 1 0 8 0a4 4 0 0 0 -8 0\"></path><path d=\"M6 21v-2a6 6 0 0 1 12 0v2\"></path><path d=\"M19 8h3m-1.5 -1.5v3\"></path>",
+  "activity": "<path d=\"M3 12h4l2 -7l4 14l2 -7h6\"></path>",
+  "security": "<path d=\"M12 3l8 4v5c0 5 -3.5 8 -8 9c-4.5 -1 -8 -4 -8 -9v-5l8 -4\"></path><path d=\"M9 12l2 2l4 -4\"></path>",
+  "search": "<path d=\"M3 10a7 7 0 1 0 14 0a7 7 0 1 0 -14 0\"></path><path d=\"M21 21l-6 -6\"></path>",
+  "logout": "<path d=\"M14 8v-2a2 2 0 0 0 -2 -2h-7a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h7a2 2 0 0 0 2 -2v-2\"></path><path d=\"M9 12h12l-3 -3\"></path><path d=\"M18 15l3 -3\"></path>"
+};
+const menuGroups=[
+  {title:'داشبوردها',items:[
+    {id:'site-dashboard',label:'داشبورد سایت',description:'فروشگاه اینترنتی',icon:'dashboard',route:'/',permissions:['dashboard.view']},
+    {id:'club-dashboard',label:'داشبورد باشگاه',description:'مدیریت باشگاه',icon:'club',route:'/club?club=overview',clubView:'overview',permissions:['club.members.view']}
+  ]},
+  {title:'فروشگاه',items:[
+    {id:'pos',label:'فروش حضوری (POS)',description:'پنجرهٔ مستقل دسکتاپ',icon:'pos',window:true,route:'/club?club=pos',clubView:'pos',windowName:'wsm-pos-window',permissions:['club.pos.create']},
+    {id:'products',label:'کالاها',icon:'products',route:'/products',permissions:['products.view']},
+    {id:'orders',label:'سفارش‌ها',icon:'orders',route:'/orders',permissions:['orders.view']},
+    {id:'invoices',label:'فاکتورها',icon:'invoices',route:'/invoices',permissions:['invoices.view']},
+    {id:'store-reports',label:'گزارش‌های فروشگاه',icon:'reports',route:'/reports',permissions:['reports.view','reports.sales','reports.stock','reports.finance']}
+  ]},
+  {title:'باشگاه',items:[
+    {id:'members',label:'ورزشکاران',icon:'members',route:'/club?club=members',clubView:'members',permissions:['club.members.view']},
+    {id:'plans',label:'تعرفه و ثبت‌نام',icon:'plans',route:'/club?club=plans',clubView:'plans',permissions:['club.members.view','club.plans.view','club.plans.manage','club.memberships.view','club.memberships.manage','club.memberships.freeze','club.memberships.cancel','club.registration.manage']},
+    {id:'attendance',label:'ورود/خروج',description:'پنجرهٔ مستقل دسکتاپ',icon:'attendance',window:true,route:'/club?club=attendance',clubView:'attendance',windowName:'wsm-attendance-window',permissions:['club.attendance.view']},
+    {id:'staff',label:'مربی و حقوق',icon:'staff',route:'/club?club=staff',clubView:'staff',permissions:['club.staff.view','club.staff.manage','club.payroll.view','club.payroll.manage','club.payroll.mark_paid']},
+    {id:'finance',label:'صندوق و مالی',icon:'finance',route:'/club?club=finance',clubView:'finance',permissions:['club.finance.view','club.billing.manage']}
+  ]},
+  {title:'عمومی',items:[
+    {id:'reports',label:'گزارش‌های باشگاه',icon:'reports',route:'/club?club=reports',clubView:'reports',permissions:['club.reports.view']},
+    {id:'directory',label:'مجموعه/رشته/دفترتلفن',icon:'directory',route:'/club?club=directory',clubView:'directory',permissions:['club.directory.view','club.phonebook.view','club.phonebook.manage','club.directory.manage','club.collections.manage','club.sports.manage']},
+    {id:'sms',label:'پیامک',icon:'sms',route:'/club?club=sms',clubView:'sms',permissions:['club.sms.manage','club.sms.view','club.sms.send','club.sms.bulk_send','club.sms.logs.view','club.sms.templates.manage','club.sms.recipients.export']},
+    {id:'users',label:'کاربران',icon:'users',route:'/club?club=users',clubView:'users',permissions:['club.users.manage','users.view','users.manage']},
+    {id:'settings',label:'تنظیمات',icon:'settings',route:'/club?club=settings',clubView:'settings',permissions:['club.settings.manage','club.pos.quick_access.manage','club.sms.templates.manage']},
+    {id:'athlete-portal',label:'تنظیمات پورتال ورزشکار',icon:'portal',route:'/club?club=athlete_portal',clubView:'athlete_portal',permissions:['club.settings.manage']},
+    {id:'raffles',label:'مدیریت قرعه‌کشی‌ها',icon:'raffle',route:'/club?club=raffles',clubView:'raffles',permissions:['club.settings.manage','club.members.view','club.members.manage']},
+    {id:'hardware',label:'اتصال دستگاه',icon:'device',route:'/club?club=hardware',clubView:'hardware',permissions:['club.bridge','bridge.pair','bridge.devices.manage','bridge.attendance.sync','bridge.accesslist.sync']},
+    {id:'lockers',label:'مدیریت کمدها',description:'تخصیص، اثر انگشت و کنترل آنلاین',icon:'locker',route:'/club?club=lockers',clubView:'lockers',permissions:['club.members.view','club.attendance.view','club.bridge','bridge.devices.manage']}
+  ]},
+  {title:'حساب و دسترسی',items:[
+    {id:'my-profile',label:'پروفایل من',description:'اطلاعات و گذرواژه',icon:'profile',route:'/profile'},
+    {id:'employee-users',label:'کارمندان و مجوزها',description:'مدیریت حساب‌ها و نقش‌های اپ',icon:'employees',route:'/users',permissions:['users.view','users.manage','club.users.manage']},
+    {id:'activity-report',label:'گزارش فعالیت',description:'فیلتر لاگ کاربران',icon:'activity',route:'/activity',superAdmin:true},
+    {id:'security-admin',label:'امنیت',description:'سیاست ورود و رخدادهای مشکوک',icon:'security',route:'/security',superAdmin:true},
+    {id:'logout',label:'خروج از حساب',description:'خروج از حساب این اپ',icon:'logout',route:'/logout'}
+  ]}
+];
+const allItems=menuGroups.flatMap(group=>group.items);
+const appsNode=$('#apps'),searchNode=$('#app-search'),frame=$('#app-frame'),frameLoading=$('#frame-loading'),titleNode=$('#page-title'),descriptionNode=$('#page-description'),stateNode=$('#page-state-text');
+const sidebarNode=$('#sidebar'),backdropNode=$('#drawer-backdrop'),mobileMenuNode=$('#mobile-menu'),mobileBackNode=$('#mobile-back'),desktopSidebarToggleNode=$('#desktop-sidebar-toggle'),statusMessageNode=$('#status-message');
+const mobileShell=window.matchMedia('(max-width: 760px)').matches||/(Android|iPhone|iPad|iPod|Mobile|IEMobile|Opera Mini)/i.test(navigator.userAgent);
+const desktopNode=$('.desktop'),sidebarStorageKey='wsm.desktop.sidebarCollapsed';
+if(mobileShell)document.body.classList.add('mobile-shell');
+const popupWindows=new Map(),collapsedGroups=new Set(),mobileStack=[];
+let currentId='',toastTimer=0;
+let appPermissionState={authenticated:false,loaded:false,isAdmin:false,permissions:new Set()};
+function updateDesktopSyncStatus(status){
+ if(!status||typeof status!=='object')return;
+ const badge=$('#wsm-sync-status');if(!badge)return;
+ const online=status.online===true,pending=Math.max(0,Number(status.pending)||0),failed=Math.max(0,Number(status.failed)||0),syncing=status.syncing===true;
+ badge.classList.toggle('is-online',online);badge.classList.toggle('is-offline',!online);badge.classList.toggle('is-syncing',syncing);badge.classList.toggle('has-failures',failed>0);
+ badge.dataset.online=String(online);badge.dataset.pending=String(pending);badge.dataset.failed=String(failed);
+ const label=$('#wsm-sync-label'),last=$('#wsm-last-sync-time'),pendingNode=$('#wsm-sync-pending'),countNode=$('#wsm-sync-pending-count'),pendingLabel=$('#wsm-sync-pending-label');
+ if(label)label.textContent=String(status.label|| (online?'آنلاین':'حالت آفلاین')).slice(0,80);
+ if(last){last.textContent=String(status.lastSync||'هنوز سینک نشده').slice(0,100);last.title=String(status.lastSyncTitle||'زمان آخرین همگام‌سازی موفق').slice(0,220)}
+ if(pendingNode)pendingNode.hidden=pending===0;
+ if(countNode)countNode.textContent=String(status.pendingText||pending).slice(0,24);
+ if(pendingLabel)pendingLabel.textContent=String(status.pendingLabel||'مورد در صف').slice(0,40);
+ badge.setAttribute('aria-label',String(status.ariaLabel||'وضعیت همگام‌سازی').slice(0,240));
+ if(status.buttonTitle)badge.title=String(status.buttonTitle).slice(0,240);
+}
+function requestDesktopSyncStatus(){try{if(frame&&frame.contentWindow)frame.contentWindow.postMessage({type:'WSM_SYNC_STATUS_REQUEST'},location.origin)}catch(error){}}
+window.addEventListener('message',event=>{if(event.origin!==location.origin||event.source!==frame.contentWindow)return;const message=event.data||{};if(message.type==='WSM_SYNC_STATUS')updateDesktopSyncStatus(message.status)});
+frame.addEventListener('load',requestDesktopSyncStatus);
+function renderGlobalBuffet(state){window.WSM_BuffetHeaderState=state||{available:false,count:0};const button=$('#global-buffet'),badge=$('#global-buffet-count');const raw=Number(state?.count);const count=Number.isFinite(raw)?Math.max(0,Math.floor(raw)):0;button.hidden=!appPermissionState.authenticated||!appPermissionState.loaded||state?.available!==true;button.classList.toggle('is-pending',count>0);button.classList.toggle('is-stale',state?.stale===true||navigator.onLine===false);button.title='سفارش‌های بوفه'+(state?.stale===true||navigator.onLine===false?'؛ آخرین وضعیت دریافت‌شده، آفلاین یا ارتباط نامطمئن':'');badge.hidden=count===0;badge.textContent=count>99?'99+':String(count);button.setAttribute('aria-label',count?'سفارش‌های بوفه، '+count+' سفارش در انتظار':'سفارش‌های بوفه')}
+function requestGlobalBuffet(){try{frame.contentWindow?.postMessage({type:'WSM_BUFFET_HEADER_REQUEST'},location.origin)}catch(error){}}
+window.addEventListener('message',event=>{if(event.origin!==location.origin||event.source!==frame.contentWindow)return;const data=event.data||{};if(data.type==='WSM_BUFFET_HEADER_STATE')renderGlobalBuffet(appPermissionState.authenticated?data.state:{available:false,count:0});if(data.type==='WSM_BUFFET_DIALOG_STATE'){const button=$('#global-buffet');const wasOpen=button.getAttribute('aria-expanded')==='true';button.setAttribute('aria-expanded',String(data.open===true));if(data.open===false&&wasOpen&&!button.hidden)button.focus();}if(data.type==='WSM_APP_PERMISSIONS'){const show=data.authenticated===true&&data.loaded===true;$('#global-notifications').hidden=!show;$('#global-messages').hidden=!show;if(!show)renderGlobalBuffet({available:false,count:0})}});
+frame.addEventListener('load',()=>{renderGlobalBuffet({available:false,count:0});requestGlobalBuffet()});
+for(const [id,action] of [['global-buffet','buffet'],['global-notifications','notifications'],['global-messages','messages']])$('#'+id).addEventListener('click',()=>{if($('#'+id).hidden||!appPermissionState.authenticated||!appPermissionState.loaded)return;try{frame.contentWindow?.postMessage({type:'WSM_GLOBAL_HEADER_ACTION',action},location.origin)}catch(error){}});
+
+$('#wsm-sync-status').addEventListener('click',()=>{try{if(frame.contentWindow)frame.contentWindow.postMessage({type:'WSM_DESKTOP_SYNC_ACTION',action:'manual'},location.origin)}catch(error){}});
+updateDesktopSyncStatus({online:navigator.onLine!==false,pending:0,failed:0,syncing:false,label:navigator.onLine!==false?'آنلاین':'حالت آفلاین',lastSync:'در انتظار دریافت وضعیت سینک',lastSyncTitle:'پس از بارگذاری اپ، وضعیت همگام‌سازی به‌روز می‌شود.',pendingText:'۰',pendingLabel:'مورد در صف'});
+const targetClubMenuPermissions={plans:['club.plans.manage','club.memberships.view','club.memberships.manage','club.memberships.freeze','club.memberships.cancel','club.registration.manage'],attendance:['club.attendance.manage','club.attendance.checkin','club.attendance.checkout','club.bridge'],staff:['club.staff.view','club.staff.manage','club.payroll.view','club.payroll.manage','club.payroll.mark_paid'],finance:['club.finance.manage'],directory:['club.directory.view','club.directory.manage','club.phonebook.view','club.phonebook.manage','club.collections.manage','club.sports.manage']};
+function desktopItemAllowed(item){if(item.id==='finance'&&!appPermissionState.isAdmin&&!['club.finance.view','club.finance.manage','club.billing.manage'].some(permission=>appPermissionState.permissions.has(permission)))return false;if(!appPermissionState.authenticated)return item.id!=='logout';if(appPermissionState.isAdmin)return true;if(!appPermissionState.loaded)return item.id==='my-profile'||item.id==='logout';if(item.superAdmin)return appPermissionState.permissions.has('users.super_admin.assign');if(!Array.isArray(item.permissions)||!item.permissions.length)return true;if(item.permissions.some(permission=>appPermissionState.permissions.has(permission)))return true;if(!mobileShell&&!isTauriRuntime())return false;return !!item.clubView&&(targetClubMenuPermissions[item.clubView]||[]).some(permission=>appPermissionState.permissions.has(permission))}
+function icon(name){return `<svg class="tabler-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">${iconPaths[name]||iconPaths.dashboard}</svg>`}
+function showToast(message,isError=false){const node=$('#toast');node.textContent=message;node.classList.toggle('is-error',!!isError);node.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>node.classList.remove('show'),2800)}
+function isWindowOpen(id){const popup=popupWindows.get(id);if(!popup)return false;return popup.__wsmTauriWindow?popup.open!==false:!popup.closed}
+function openDrawer(){if((!mobileShell&&!(window.matchMedia&&window.matchMedia('(max-width: 760px)').matches))||currentId==='pos'||currentId==='attendance')return;sidebarNode.classList.add('is-open');backdropNode.classList.add('is-open');backdropNode.tabIndex=0;mobileMenuNode.setAttribute('aria-expanded','true')}
+function closeDrawer(){sidebarNode.classList.remove('is-open');backdropNode.classList.remove('is-open');backdropNode.tabIndex=-1;mobileMenuNode.setAttribute('aria-expanded','false')}
+function syncDesktopSidebarAccessibility(){const collapsed=window.matchMedia('(min-width: 761px)').matches&&document.body.classList.contains('sidebar-collapsed');if(collapsed){sidebarNode.setAttribute('aria-hidden','true');sidebarNode.toggleAttribute('inert',true)}else{sidebarNode.removeAttribute('aria-hidden');sidebarNode.toggleAttribute('inert',false)}}
+function setDesktopSidebarCollapsed(collapsed,persist=true){if(!window.matchMedia('(min-width: 761px)').matches)return;const value=!!collapsed;document.body.classList.toggle('sidebar-collapsed',value);const label=value?'باز کردن نوار کناری':'بستن نوار کناری';desktopSidebarToggleNode.setAttribute('aria-expanded',String(!value));desktopSidebarToggleNode.setAttribute('aria-label',label);desktopSidebarToggleNode.title=label;syncDesktopSidebarAccessibility();if(persist){try{localStorage.setItem(sidebarStorageKey,value?'1':'0')}catch(error){}}}
+{const sidebarBreakpoint=window.matchMedia('(min-width: 761px)');if(sidebarBreakpoint.matches)setDesktopSidebarCollapsed(document.body.classList.contains('sidebar-collapsed'),false);if(sidebarBreakpoint.addEventListener)sidebarBreakpoint.addEventListener('change',event=>{if(event.matches)setDesktopSidebarCollapsed(document.body.classList.contains('sidebar-collapsed'),false);else syncDesktopSidebarAccessibility()});else if(sidebarBreakpoint.addListener)sidebarBreakpoint.addListener(event=>{if(event.matches)setDesktopSidebarCollapsed(document.body.classList.contains('sidebar-collapsed'),false);else syncDesktopSidebarAccessibility()});desktopSidebarToggleNode.addEventListener('click',()=>setDesktopSidebarCollapsed(!document.body.classList.contains('sidebar-collapsed')))}
+function syncPosShellView(){const posActive=currentId==='pos',attendanceActive=currentId==='attendance';desktopNode.classList.toggle('is-pos-view',posActive);desktopNode.classList.toggle('is-attendance-view',attendanceActive);if(posActive||attendanceActive)closeDrawer()}
+function renderMenu(){const query=(searchNode.value||'').trim().toLocaleLowerCase('fa');appsNode.innerHTML=menuGroups.map((group,index)=>{const filtered=group.items.filter(item=>desktopItemAllowed(item)&&(!query||(item.label+' '+(item.description||'')+' '+group.title).toLocaleLowerCase('fa').includes(query)));if(!filtered.length)return'';const collapsed=!query&&collapsedGroups.has(index),itemsId='nav-group-items-'+index;return `<section class="nav-group ${collapsed?'is-collapsed':''}"><h2 class="group-title"><button type="button" data-group-toggle="${index}" aria-expanded="${!collapsed}" aria-controls="${itemsId}">${group.title}<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="tabler-icon tabler-icon-chevron-right group-chevron" aria-hidden="true"><path d="M9 6l6 6l-6 6"></path></svg></button></h2><div class="nav-items ${collapsed?'is-collapsed':''}" id="${itemsId}">${filtered.map(item=>{const active=(!item.window||mobileShell)&&currentId===item.id,open=item.window&&!mobileShell&&isWindowOpen(item.id),description=item.window?(mobileShell?'در همین صفحه':'پنجرهٔ مستقل دسکتاپ'):item.description;return `<button type="button" class="nav-item ${active?'is-active':''} ${open?'is-open':''}" data-app-id="${item.id}" ${item.window&&!mobileShell?'aria-pressed="'+open+'"':''} aria-current="${active?'page':'false'}" title="${item.label}${item.window?(mobileShell?' — همین صفحه':' — پنجرهٔ مستقل'):''}"><span class="nav-icon">${icon(item.icon)}</span><span class="nav-copy"><span class="nav-label">${item.label}</span>${description?`<span class="nav-description">${description}</span>`:''}</span><i class="nav-state" aria-hidden="true"></i></button>`}).join('')}</div></section>`}).join('')||'<div class="sidebar-hint">بخشی با این نام پیدا نشد.</div>'}
+function buildUrl(route,child=false){const url=new URL('./index.html',location.href);url.searchParams.set('desktop','1');if(child)url.searchParams.set('desktopChild','1');url.hash=route.startsWith('#')?route:'#'+route;return url.href}
+function setPageState(text){stateNode.textContent=text}
+function updateHeader(item){desktopNode.classList.toggle('club-content-active',Boolean(item.clubView));titleNode.textContent=item.label;descriptionNode.textContent=item.window?(mobileShell?'در همین صفحه — بدون بازشدن پنجرهٔ جداگانه':'پنجرهٔ مستقل دسکتاپ — پنجرهٔ اصلی برای کارهای دیگر آزاد است'):(item.description||'مدیریت فروشگاه و باشگاه');document.title=item.label+' — میزکار یکپارچه';setPageState(item.window?(mobileShell?'در همین صفحه':'در پنجرهٔ مستقل'):'در پنجرهٔ اصلی')}
+function animateFrame(){if(!mobileShell)return;frame.classList.remove('is-entering');void frame.offsetWidth;frame.classList.add('is-entering');setTimeout(()=>frame.classList.remove('is-entering'),280)}
+function injectAttendanceEnhancer(){if(currentId!=='attendance')return;try{const doc=frame.contentDocument;if(!doc||doc.getElementById('wsm-attendance-enhancer-v151'))return;const script=doc.createElement('script');script.id='wsm-attendance-enhancer-v151';script.src=new URL('./attendance-live-search.js?v=2.3.0.184',location.href).href;script.defer=true;(doc.head||doc.documentElement).appendChild(script)}catch(error){}}
+function navigate(id,force=false,fromBack=false,allowWindow=false,customRoute=''){const item=allItems.find(candidate=>candidate.id===id);if(!item||item.window&&!mobileShell&&!allowWindow||!desktopItemAllowed(item))return;if(mobileShell&&!fromBack&&currentId&&currentId!==id){mobileStack.push(currentId);if(mobileStack.length>25)mobileStack.shift()}currentId=id;syncPosShellView();updateHeader(item);renderMenu();frame.title=item.label;const next=buildUrl(customRoute||item.route,false);let sameDocument=false,sameHash=false,targetUrl;try{targetUrl=new URL(next,location.href);const currentUrl=new URL(frame.contentWindow.location.href);sameDocument=frame.dataset.loaded==='true'&&currentUrl.origin===targetUrl.origin&&currentUrl.pathname===targetUrl.pathname&&currentUrl.search===targetUrl.search;sameHash=sameDocument&&currentUrl.hash===targetUrl.hash}catch(error){}if(!force&&sameHash){frame.dataset.route=id;frameLoading.hidden=true;closeDrawer();return}frame.dataset.route=id;if(!force&&sameDocument){frameLoading.hidden=true;try{frame.contentWindow.location.hash=targetUrl.hash}catch(error){frame.src=next}animateFrame();closeDrawer();setTimeout(injectAttendanceEnhancer,80);return}frameLoading.hidden=false;frame.src=next;closeDrawer()}
+function popupFeatures(){const availableWidth=screen.availWidth||1440,availableHeight=screen.availHeight||900;const width=Math.min(1600,Math.max(Math.min(1000,availableWidth),Math.floor(availableWidth*.84)));const height=Math.min(1100,Math.max(Math.min(650,availableHeight),Math.floor(availableHeight*.86)));const left=Math.max(0,Math.floor((availableWidth-width)/2));const top=Math.max(0,Math.floor((availableHeight-height)/2));return `popup=yes,width=${width},height=${height},left=${left},top=${top},resizable=yes,scrollbars=yes,status=no,toolbar=no,menubar=no`}
+function isTauriRuntime(){return !!window.__TAURI__||!!window.__TAURI_INTERNALS__||location.protocol==='tauri:'||['tauri.localhost','localhost.tauri'].includes(String(location.hostname||'').toLowerCase())}
+function focusIndependentWindow(popup){if(!popup)return;if(popup.__wsmTauriWindow){const handle=popup.handle;if(!handle)return;Promise.resolve().then(()=>typeof handle.show==='function'?handle.show():undefined).then(()=>typeof handle.setFocus==='function'?handle.setFocus():undefined).catch(()=>{});return}try{popup.focus()}catch(error){}}
+function closeTauriWindowRecord(id,record){record.open=false;if(popupWindows.get(id)===record)popupWindows.delete(id);renderMenu()}
+function bindTauriWindowLifecycle(id,record,isNew=false){const handle=record.handle;if(!handle)return;if(isNew&&typeof handle.once==='function'){handle.once('tauri://created',()=>{if(popupWindows.get(id)!==record)return;record.creating=false;record.open=true;focusIndependentWindow(record);renderMenu();showToast(record.label+' در پنجرهٔ مستقل باز شد.')});handle.once('tauri://error',()=>{if(popupWindows.get(id)!==record)return;closeTauriWindowRecord(id,record);showToast(record.label+' در پنجرهٔ مستقل Tauri باز نشد؛ دسترسی WebviewWindow را بررسی کنید.',true)})}if(typeof handle.onCloseRequested==='function'){try{const listener=handle.onCloseRequested(()=>closeTauriWindowRecord(id,record));if(listener&&typeof listener.catch==='function')listener.catch(()=>{})}catch(error){}}}
+function tauriWindowOptions(item){const availableWidth=screen.availWidth||1440,availableHeight=screen.availHeight||900,width=Math.min(1600,Math.max(Math.min(1000,availableWidth),Math.floor(availableWidth*.84))),height=Math.min(1100,Math.max(Math.min(650,availableHeight),Math.floor(availableHeight*.86)));return{url:buildUrl(item.route,true),title:item.label,width,height,minWidth:Math.min(960,width),minHeight:Math.min(640,height),x:Math.max(0,Math.floor((availableWidth-width)/2)),y:Math.max(0,Math.floor((availableHeight-height)/2)),resizable:true}}
+async function openTauriNativeWindow(id,item,api,record){try{let handle=null;if(typeof api.getAllWebviewWindows==='function'){try{const windows=await api.getAllWebviewWindows();handle=windows.find(candidate=>candidate.label===item.windowName)||null}catch(error){}}if(popupWindows.get(id)!==record)return;if(handle){record.handle=handle;record.creating=false;record.open=true;bindTauriWindowLifecycle(id,record);focusIndependentWindow(record);renderMenu();showToast(item.label+' فعال شد.');return}handle=new api.WebviewWindow(item.windowName,tauriWindowOptions(item));record.handle=handle;record.creating=true;record.open=true;bindTauriWindowLifecycle(id,record,true);renderMenu()}catch(error){closeTauriWindowRecord(id,record);showToast(item.label+' در پنجرهٔ مستقل Tauri باز نشد؛ دسترسی WebviewWindow را بررسی کنید.',true)}}
+function openNativeWindow(id){const item=allItems.find(candidate=>candidate.id===id&&candidate.window);if(!item||!desktopItemAllowed(item))return;if(mobileShell){navigate(id);showToast(item.label+' در همین صفحه باز شد.');return}const current=popupWindows.get(id);if(current&&isWindowOpen(id)){if(current.__wsmTauriWindow&&(current.creating||!current.handle)){showToast(item.label+' در حال بازشدن است.');return}focusIndependentWindow(current);renderMenu();showToast(item.label+' فعال شد.');return}if(isTauriRuntime()){const api=window.__TAURI__&&window.__TAURI__.webviewWindow;if(!api||typeof api.WebviewWindow!=='function'){showToast('دسترسی پنجرهٔ مستقل Tauri در دسترس نیست؛ WebviewWindow را بررسی کنید.',true);return}const record={__wsmTauriWindow:true,handle:null,open:true,creating:true,label:item.label};popupWindows.set(id,record);renderMenu();void openTauriNativeWindow(id,item,api,record);return}let popup=window.open(buildUrl(item.route,true),item.windowName,popupFeatures());if(!popup){showToast('باز شدن پنجره مسدود شد؛ اجازهٔ بازشدن پنجره‌های جداگانه را در مرورگر فعال کنید.',true);return}popupWindows.set(id,popup);focusIndependentWindow(popup);renderMenu();showToast(item.label+' در پنجرهٔ مستقل باز شد.')}
+function scheduleTauriFrameResize(){if(!isTauriRuntime()||!frame.contentWindow)return;const child=frame.contentWindow;const fire=()=>{try{child.dispatchEvent(new child.Event('resize'))}catch(error){}};try{child.requestAnimationFrame(fire)}catch(error){setTimeout(fire,0)}}
+window.WSMDesktopOpenWindow=openNativeWindow;window.WSMDesktopNavigate=clubView=>{const item=allItems.find(candidate=>candidate.clubView===clubView&&(!candidate.window||mobileShell));if(item)navigate(item.id)};window.WSMDesktopNavigateInShell=clubView=>{const item=allItems.find(candidate=>candidate.clubView===clubView);if(item)navigate(item.id,false,false,true)};
+function syncPopupButtons(){for(const item of allItems){if(!item.window)continue;const button=appsNode.querySelector(`[data-app-id="${item.id}"]`);if(!button)continue;const open=isWindowOpen(item.id);button.classList.toggle('is-open',open);button.setAttribute('aria-pressed',String(open));if(popupWindows.has(item.id)&&!open)popupWindows.delete(item.id)}}
+function syncPageFromFrame(){try{const hash=frame.contentWindow.location.hash||'#/';let matched=null;if(hash.startsWith('#/club')){const query=new URLSearchParams(hash.split('?')[1]||''),view=query.get('club')||'overview';matched=allItems.find(item=>item.clubView===view)||null}else{const path=hash.replace(/^#\/?/,'').split(/[/?]/)[0]||'';matched=allItems.find(item=>!item.window&&(item.route==='/'?path==='':item.route.replace(/^\//,'').split('?')[0]===path))||null}if(matched&&(!matched.window||mobileShell)){if(mobileShell&&currentId&&currentId!==matched.id)mobileStack.push(currentId);currentId=matched.id;syncPosShellView();frame.dataset.route=matched.id;updateHeader(matched);renderMenu()}}catch(error){}}
+frame.addEventListener('load',()=>{frame.dataset.loaded='true';frameLoading.hidden=true;syncPageFromFrame();animateFrame();setTimeout(injectAttendanceEnhancer,80);try{frame.contentWindow.addEventListener('hashchange',syncPageFromFrame)}catch(error){}if(isTauriRuntime()){setTimeout(scheduleTauriFrameResize,0);setTimeout(scheduleTauriFrameResize,120);setTimeout(scheduleTauriFrameResize,350)}});
+if(isTauriRuntime()){window.addEventListener('resize',scheduleTauriFrameResize,{passive:true});if(window.ResizeObserver){const frameLayoutObserver=new ResizeObserver(scheduleTauriFrameResize);frameLayoutObserver.observe(frame.parentElement||frame)}}
+frame.addEventListener('error',()=>{frameLoading.hidden=true;showToast('بارگذاری بخش انجام نشد.',true)});
+let loggedOutLoginObserver=null;
+function armLoggedOutLoginReveal(){
+  try{
+    const doc=frame.contentDocument,expected=new URL(frame.src,location.href),actual=new URL(frame.contentWindow.location.href);
+    if(!doc||actual.origin!==expected.origin||actual.pathname!==expected.pathname||actual.search!==expected.search)return;
+    const reveal=()=>{const root=doc.getElementById('root'),password=root?.querySelector('input[type="password"][autocomplete="current-password"],input[type="password"]'),username=root?.querySelector('input[autocomplete="username"],input[name="username"],input[name="login"]');if(root&&root.childElementCount&&password&&username){frame.dataset.loaded='true';frameLoading.hidden=true;loggedOutLoginObserver?.disconnect();loggedOutLoginObserver=null;}};
+    loggedOutLoginObserver?.disconnect();loggedOutLoginObserver=new frame.contentWindow.MutationObserver(reveal);const root=doc.getElementById('root');if(root)loggedOutLoginObserver.observe(root,{childList:true,subtree:true});reveal();
+  }catch(error){}
+}
+appsNode.addEventListener('click',event=>{const groupButton=event.target.closest('[data-group-toggle]');if(groupButton){const index=Number(groupButton.dataset.groupToggle);if(collapsedGroups.has(index))collapsedGroups.delete(index);else collapsedGroups.add(index);renderMenu();return}const button=event.target.closest('[data-app-id]');if(!button)return;const id=button.dataset.appId,item=allItems.find(candidate=>candidate.id===id);if(item?.window)openNativeWindow(id);else navigate(id)});
+window.addEventListener('message',event=>{if(event.origin!==location.origin)return;const data=event.data||{};if(data.type==='WSM_ATHLETE_UI_PERMISSION_REQUEST'&&event.source===frame.contentWindow){event.source.postMessage({type:'WSM_ATHLETE_UI_PERMISSION_RESULT',authenticated:appPermissionState.authenticated,loaded:appPermissionState.loaded,permissions:Array.from(appPermissionState.permissions),is_admin:appPermissionState.isAdmin},location.origin);return}if(data.type==='WSM_APP_PERMISSIONS'&&event.source===frame.contentWindow){if(data.authenticated!==true)armLoggedOutLoginReveal();if(data.authenticated===true&&data.loaded===true){try{const doc=frame.contentDocument,expected=new URL(frame.src,location.href),actual=new URL(frame.contentWindow.location.href);if(doc?.getElementById('root')?.childElementCount&&doc.readyState!=='loading'&&actual.origin===expected.origin&&actual.pathname===expected.pathname&&actual.search===expected.search){frame.dataset.loaded='true';frameLoading.hidden=true;syncPageFromFrame();frame.contentWindow.addEventListener('hashchange',syncPageFromFrame);}}catch(error){}}const wasReady=appPermissionState.authenticated&&appPermissionState.loaded;appPermissionState={authenticated:!!data.authenticated,loaded:!!data.loaded,isAdmin:!!data.is_super_admin,permissions:new Set(Array.isArray(data.permissions)?data.permissions:[])};renderGlobalBuffet(appPermissionState.authenticated?(window.WSM_BuffetHeaderState||{available:false,count:0}):{available:false,count:0});if(appPermissionState.authenticated&&appPermissionState.loaded&&!wasReady)requestGlobalBuffet();try{event.source.postMessage({type:'WSM_ATHLETE_UI_PERMISSION_RESULT',authenticated:appPermissionState.authenticated,loaded:appPermissionState.loaded,permissions:Array.from(appPermissionState.permissions),is_admin:appPermissionState.isAdmin},location.origin)}catch(error){}renderMenu();const active=allItems.find(item=>item.id===currentId);if(appPermissionState.authenticated&&appPermissionState.loaded&&active&&!desktopItemAllowed(active)){navigate('my-profile',true)}return}if(data.type==='WSM_DESKTOP_OPEN_WINDOW'&&['pos','attendance'].includes(data.id)){openNativeWindow(data.id);return}if(data.type==='WSM_DESKTOP_NAVIGATE'){const item=allItems.find(candidate=>candidate.clubView===data.id&&(!candidate.window||mobileShell));if(item&&desktopItemAllowed(item))navigate(item.id)}});
+searchNode.addEventListener('input',renderMenu);
+searchNode.addEventListener('keydown',event=>{if(event.key==='Escape'){searchNode.value='';renderMenu();closeDrawer();return}if(event.key==='Enter'){const button=appsNode.querySelector('.nav-item:not([hidden])');if(button){const item=allItems.find(candidate=>candidate.id===button.dataset.appId);if(item?.window)openNativeWindow(item.id);else navigate(item.id)}}});
+mobileMenuNode.addEventListener('click',()=>sidebarNode.classList.contains('is-open')?closeDrawer():openDrawer());
+backdropNode.addEventListener('click',closeDrawer);
+mobileBackNode.addEventListener('click',()=>{if(mobileStack.length){navigate(mobileStack.pop(),false,true);return}if(currentId&&currentId!=='site-dashboard'){navigate('site-dashboard',false,true);return}openDrawer()});
+document.addEventListener('keydown',event=>{if(event.key==='Escape'&&sidebarNode.classList.contains('is-open')){closeDrawer();return}if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){event.preventDefault();if(mobileShell&&currentId!=='pos'){openDrawer();searchNode.focus()}}});
+$('#reload-current').addEventListener('click',()=>{if(!frame.contentWindow)return;try{frame.contentWindow.location.reload()}catch(error){frame.src=buildUrl(allItems.find(item=>item.id===currentId)?.route||'/',false)}});
+statusMessageNode.textContent=mobileShell?'همهٔ بخش‌ها، از جمله POS و ورود/خروج، در همین صفحه باز می‌شوند.':'POS و ورود/خروج در دسکتاپ پنجرهٔ مستقل باز می‌شوند.';
+const network=$('#network-status');function updateNetwork(){const online=navigator.onLine;network.classList.toggle('is-offline',!online);network.querySelector('span').textContent=online?'آنلاین':'آفلاین';network.title=online?'اتصال شبکه در دسترس است':'اتصال شبکه قطع است'}window.addEventListener('online',updateNetwork);window.addEventListener('offline',updateNetwork);network.addEventListener('click',()=>showToast(navigator.onLine?'اتصال برقرار است.':'اتصال شبکه در دسترس نیست.',!navigator.onLine));updateNetwork();
+if(!mobileShell)setInterval(syncPopupButtons,1000);
+renderMenu();
+const requested=(new URLSearchParams(location.search).get('open')||'').trim();
+const requestedMatch=allItems.find(item=>item.route.replace(/^\//,'')===requested.replace(/^\//,''))||allItems.find(item=>item.id===requested);
+if(requested==='club'){navigate('club-dashboard')}else if(requestedMatch?.window){currentId='site-dashboard';navigate('site-dashboard');setTimeout(()=>openNativeWindow(requestedMatch.id),900)}else if(requestedMatch){navigate(requestedMatch.id)}else if(requested.startsWith('club?club=')){const view=new URLSearchParams(requested.split('?')[1]||'').get('club');const item=allItems.find(candidate=>candidate.clubView===view);if(item?.window){navigate('site-dashboard');setTimeout(()=>openNativeWindow(item.id),900)}else if(item)navigate(item.id);else navigate('site-dashboard')}else if(requested){const normalized=requested.startsWith('/')?requested:'/'+requested;const base='/'+normalized.replace(/^\/+/,'').split(/[/?]/)[0];const item=allItems.find(candidate=>!candidate.window&&(candidate.route===normalized||candidate.route===base));if(item)navigate(item.id,false,false,false,normalized);else navigate('site-dashboard')}else navigate('site-dashboard');
+})();
+</script>
+<script>
+(function () {
+  if (!('serviceWorker' in navigator) || location.protocol === 'tauri:' || location.protocol === 'file:') return;
+  function registerAfterFirstPaint() {
+    var registerWorker = function () {
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(function () {});
+    };
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(registerWorker, { timeout: 8000 });
+    } else {
+      window.setTimeout(registerWorker, 1500);
+    }
+  }
+  window.addEventListener('load', registerAfterFirstPaint, { once: true });
+})();
+</script>
+
+<script id="wsm-service-worker-update-check">
+(()=>{'use strict';if(!('serviceWorker'in navigator))return;let busy=false,last=0;async function check(){if(busy||navigator.onLine===false||document.hidden||Date.now()-last<300000)return;busy=true;last=Date.now();try{const registration=await navigator.serviceWorker.getRegistration('./');if(registration)await registration.update()}catch(_){}finally{busy=false}}window.addEventListener('online',check);document.addEventListener('visibilitychange',()=>{if(!document.hidden)void check()});window.setInterval(check,60*60*1000);window.addEventListener('load',()=>void check(),{once:true});})();
+</script>
+<script id="wsm-error-banner-bridge">(()=>{let timer;addEventListener('message',e=>{if(e.source!==document.getElementById('app-frame')?.contentWindow||e.origin!==location.origin||e.data?.type!=='WSM_ERROR_BANNER')return;let b=document.getElementById('wsm-shell-error-banner');if(!b){b=document.createElement('div');b.id='wsm-shell-error-banner';b.setAttribute('role','alert');b.setAttribute('aria-live','assertive');b.style.cssText='position:fixed;top:12px;inset-inline:12px;margin:auto;max-width:720px;z-index:1000000;background:#dc2626;color:#fff;border:1px solid #fca5a5;border-radius:12px;padding:12px 16px;text-align:center;box-shadow:0 12px 30px rgba(127,29,29,.45);font:600 14px/1.8 Tahoma,sans-serif';document.body.appendChild(b)}b.textContent=String(e.data.text||'خطا').slice(0,500);b.hidden=false;clearTimeout(timer);timer=setTimeout(()=>{b.hidden=true},5000)});})();</script>
+</body>
+</html>
