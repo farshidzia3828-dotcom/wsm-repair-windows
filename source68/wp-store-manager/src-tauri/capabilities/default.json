@@ -1,0 +1,52 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Least-privilege permissions for the bundled WP Store Manager windows.",
+  "windows": [
+    "main",
+    "wsm-pos-window",
+    "wsm-attendance-window"
+  ],
+  "permissions": [
+    "core:default",
+    "core:webview:allow-create-webview-window",
+    "core:window:allow-show",
+    "core:window:allow-set-focus",
+    {
+      "identifier": "http:default",
+      "allow": [
+        {
+          "url": "https://rointansupplement.ir/wp-json/**"
+        }
+      ]
+    },
+    "sql:default",
+    "sql:allow-execute",
+    {
+      "identifier": "shell:allow-execute",
+      "allow": [
+        {
+          "name": "binaries/wsm-local-bridge",
+          "sidecar": true,
+          "args": [
+            "run"
+          ]
+        }
+      ]
+    },
+    {
+      "identifier": "shell:allow-spawn",
+      "allow": [
+        {
+          "name": "binaries/wsm-local-bridge",
+          "sidecar": true,
+          "args": [
+            "run"
+          ]
+        }
+      ]
+    },
+    "shell:allow-stdin-write",
+    "shell:allow-kill"
+  ]
+}

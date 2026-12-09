@@ -1,0 +1,1 @@
+{"name":"wsm/reminder-push","require":{"php":">=7.4","minishlink/web-push":"^7.0"},"config":{"platform":{"php":"7.4.33"},"sort-packages":true,"allow-plugins":false}}

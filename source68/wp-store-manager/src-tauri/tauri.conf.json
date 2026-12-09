@@ -1,0 +1,70 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "WP Store Manager Desktop",
+  "version": "2.3.0",
+  "identifier": "ir.rointansupplement.wpstoremanager.desktop",
+  "build": {
+    "frontendDist": "../wsm-app/dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "مدیر فروشگاه — نسخه دسکتاپ",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 960,
+        "minHeight": 640,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ],
+    "security": {
+      "capabilities": [
+        "default"
+      ],
+      "csp": "default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self' 'sha256-+/3LJg7/mb+bm+L876Z6A3peIjWmKDmGfm7zCePdzLw=' 'sha256-14cAWK/GS6IughbgjYZYmlTmOJuOPTu2kBMXng8a0Xw=' 'sha256-3DV1fxUHNFyscu+/U21aM6hQuG/kLbLTpWOhzR8Duq0=' 'sha256-6IIF92EyYqHyZEQ8l7NtoYAWwVfkLEfMSstfdEf2/Jw=' 'sha256-9SY6lpQdqEjR1cPKuNWPJWBixTQ8meTtw7VyAT5KkMQ=' 'sha256-EUbVkWAdwT05sOd5LqrOXTXLBOs63N8es0fb8dVoxFQ=' 'sha256-H9AzP/tLUzJGG2smy58B7PrzmUqZT/AYZA9EgdG0Jqg=' 'sha256-IByde8VSRmhxVV4SSu83F8H4LCEzxG0ZxMJZiRLDh00=' 'sha256-RElvKp/7JdiMHwkYluzGk+ec5Spp0UuqZBAZ9biUBik=' 'sha256-S/ghIZnR/tVMeRXBmBVct6N9D3wZz8tPNKXrXUsN5TM=' 'sha256-XvMRW/W8Ar40CKoZGDfc85L2iiLJXuPmCVNY9PuyKIE=' 'sha256-iKDBnNoZcBAbdEQHe60RwfgVSuK6ioZ8M4NUZRydaz4=' 'sha256-l7KqRi5E3GmcSYym33DvUjACC1gW7SUgSUNox6FIPEA=' 'sha256-lppsB9T58vNzhXOlicwn/HKhnRXm3D1mPaPYue6lRbE=' 'sha256-mm1JdUrFsRo+/57jtX+i7uk4ZRSBX0l7tR543Usf8xM=' 'sha256-oa8xNKB4CoEAPdOfmzGYlRGgw7EehRIze6lwRotTRxM=' 'sha256-qh2bDEle1dzqWks9RD2SFniZfp/E6BCft83gvGC2lxk=' 'sha256-vVdH9Xp50pTXMZ//gQ61HRlK1DsQSxFfC3Lbv62gEMM=' 'sha256-z5wSpzhNQHNr1IB14pk2HLyBZf4VoXuK9KEnhPQQhS0='; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:8765 https://rointansupplement.ir https://api.ipify.org; worker-src 'self' blob:; frame-src 'self' https://rointansupplement.ir; form-action 'self' https://rointansupplement.ir",
+      "devCsp": "default-src 'self'; base-uri 'self'; object-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob: https: http:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:8765 http://127.0.0.1:9222 https: http:; worker-src 'self' blob:; frame-src 'self' https://rointansupplement.ir; form-action 'self' https://rointansupplement.ir"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis",
+      "msi"
+    ],
+    "category": "Business",
+    "shortDescription": "مدیریت فروشگاه ووکامرس",
+    "publisher": "Rointan Supplement",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "bundleVCRuntime": true,
+      "minimumWebview2Version": "109.0.1518.78",
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "startMenuFolder": "WP Store Manager",
+        "installerHooks": "./windows/hooks.nsh"
+      }
+    }
+  },
+  "plugins": {
+    "sql": {
+      "preload": [
+        "sqlite:wsm.db"
+      ]
+    }
+  }
+}
