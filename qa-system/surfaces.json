@@ -1,0 +1,16 @@
+{
+  "staff_app": {
+    "primary_routes": ["dashboard", "products", "orders", "invoices", "sale", "customers", "accounts", "club", "reports", "devices", "profile", "users", "settings", "activity", "security", "more"],
+    "club_tabs": ["overview", "members", "plans", "attendance", "staff", "pos", "finance", "reports", "directory", "sms", "users", "settings", "hardware"],
+    "required_payment_flows": ["cash", "manual_card", "bank_transfer", "member_debt"]
+  },
+  "athlete_portal": {
+    "required_tabs": ["home", "membership", "attendance", "shop", "profile"],
+    "cross_cutting": ["wallet", "debt", "raffle", "supplements", "support", "notifications"]
+  },
+  "woocommerce": {
+    "storage_modes": ["CPT", "HPOS"],
+    "flows": ["catalog", "stock", "checkout", "orders", "refund", "coupon", "customer", "reports"]
+  },
+  "connection_surfaces": ["wsm-connect", "employee-login", "sms-login", "password-login", "desktop-service-worker-refresh"]
+}

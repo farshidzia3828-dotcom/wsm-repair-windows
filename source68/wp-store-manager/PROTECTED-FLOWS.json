@@ -1,0 +1,165 @@
+{
+  "version": 1,
+  "policy": "Owner-marked stable behavior. Additive extensions are allowed only when they preserve existing behavior and pass regression tests; changes to existing protected functions require explicit owner approval.",
+  "flows": [
+    {
+      "id": "staff-sms-login-request",
+      "file": "includes/class-auth.php",
+      "method": "request_login_otp",
+      "sha256": "1b489a99674ea0094d4b9c8989dc030e1acdaad5079699f7f3db188324b89b28"
+    },
+    {
+      "id": "staff-sms-login-verify",
+      "file": "includes/class-auth.php",
+      "method": "verify_login_otp",
+      "sha256": "11d745d9db217e580ba24aef66b3363a7906524e814175f54666fb875f622d3d"
+    },
+    {
+      "id": "athlete-sms-login-request",
+      "file": "includes/class-club-operations.php",
+      "method": "athlete_portal_otp_request_rest",
+      "sha256": "3ee7d181c74338219be25ee7cd7e3b99e124b41ababf04bb287c92d486753a60"
+    },
+    {
+      "id": "athlete-sms-login-verify",
+      "file": "includes/class-club-operations.php",
+      "method": "athlete_portal_otp_verify_rest",
+      "sha256": "e1699fc5ba16a8a346671b0e37f77db1d413e7a72af922b408c0c322e42f6fe4"
+    },
+    {
+      "id": "athlete-sms-login-key",
+      "file": "includes/class-club-operations.php",
+      "method": "athlete_login_otp_key",
+      "sha256": "de13d75b96f0c0b2ab4776d718012bea489049b8a60483a7f2e70dbb4ebfa835"
+    },
+    {
+      "id": "otp-context-policy",
+      "file": "includes/class-sms.php",
+      "method": "is_authentication_otp_context",
+      "sha256": "6f3f3b2961eddf371a8048c58d4498543df31816ff85c8a5ef3879bca3df1177"
+    },
+    {
+      "id": "otp-alert-toggle-bypass-policy",
+      "file": "includes/class-sms.php",
+      "method": "is_alert_independent_dispatch_context",
+      "sha256": "20cd9c226e2c08f1ca1963a3ba893967d8f8a1b99b8190857a1d90536a31d551"
+    },
+    {
+      "id": "attendance-event-type",
+      "file": "includes/class-club.php",
+      "method": "attendance_event_type",
+      "sha256": "e9c589d83dfd1e07a0359d17cd7f4efbd0ba99e780a8691fa0609a090745fd23"
+    },
+    {
+      "id": "attendance-checkin-checkout-and-current-sms-trigger",
+      "file": "includes/class-club.php",
+      "method": "checkin",
+      "sha256": "ff6b1be0be042507e04578d7d894b704c92e051e049983190e7c456d51af8057"
+    },
+    {
+      "id": "sms-provider-config-read",
+      "file": "includes/class-sms.php",
+      "method": "config",
+      "sha256": "1ce1038f9fb5fee1753c6be8a3aaaf746993b1d1ec22889b4cb26d34cc9dc20e"
+    },
+    {
+      "id": "sms-provider-source-mode",
+      "file": "includes/class-sms.php",
+      "method": "source_mode",
+      "sha256": "81ede09d71d58e910a6b3f7fddb6bf343cd210bdbadb4c8c53eda0eb2b919dd3"
+    },
+    {
+      "id": "sms-provider-password-read",
+      "file": "includes/class-sms.php",
+      "method": "password_value",
+      "sha256": "d68d77513cf0d832cea35771981992790fc9d9e90371bf0c5698ff581dfbdc87"
+    },
+    {
+      "id": "sms-provider-credentials-validation",
+      "file": "includes/class-sms.php",
+      "method": "credentials_ready",
+      "sha256": "c82f75403132e1d3d2b5baa4b0f6485fd27cabfbec21e59940630719d1d5c6cb"
+    },
+    {
+      "id": "sms-provider-config-resolution",
+      "file": "includes/class-sms.php",
+      "method": "resolve_config",
+      "sha256": "26aab31eb44d2ef1167c9d21665eecd4d1faf3d323102fb22dfac54fe56f6374"
+    },
+    {
+      "id": "sms-provider-config-discovery-plugin",
+      "file": "includes/class-sms.php",
+      "method": "discover_plugin_sms_config",
+      "sha256": "9dad833fb9c85130254429938045eb19e6504a8d03fd9410aa48059b8ec26ba3"
+    },
+    {
+      "id": "sms-provider-config-discovery-theme",
+      "file": "includes/class-sms.php",
+      "method": "discover_theme_sms_config",
+      "sha256": "c9813c600e60a54bdb5cc5b28f9e5cda3b2bf3b46a9bc9477b74d06d592b78b9"
+    },
+    {
+      "id": "sms-provider-config-discovery-source",
+      "file": "includes/class-sms.php",
+      "method": "discovery_uses_digit_melipayamak",
+      "sha256": "b1785ea0222e9533042cad3a205358d36b3298f7a7d68d60cc00ff2ef897efa7"
+    },
+    {
+      "id": "sms-provider-effective-config",
+      "file": "includes/class-sms.php",
+      "method": "effective_config",
+      "sha256": "32014b8d991e724c52f6021b928eac69d2995cc4dd3694df93cb26639ca60c57"
+    },
+    {
+      "id": "sms-provider-enable-policy",
+      "file": "includes/class-sms.php",
+      "method": "enabled_value",
+      "sha256": "a38ccc846c792b873f2047138b1a693d41819251117386deb54c1ecb5ce4588d"
+    },
+    {
+      "id": "sms-provider-enabled-setting",
+      "file": "includes/class-sms.php",
+      "method": "is_enabled",
+      "sha256": "11a148a426ec226d853f5a4dfcc8f23818423233a444a3ba4a2da1b210d67d03"
+    },
+    {
+      "id": "sms-provider-configured-status",
+      "file": "includes/class-sms.php",
+      "method": "is_configured",
+      "sha256": "190d6a523ffc6cd477af49641387ad163da288e6dba964abb6d66cff7032c19f"
+    },
+    {
+      "id": "sms-provider-config-save",
+      "file": "includes/class-sms.php",
+      "method": "save_config",
+      "sha256": "27d59f98a5b71b9efe0ed934912ef067bec0c7dc57d8bef38e2802f3e8949883"
+    }
+  ],
+  "invariants": [
+    {
+      "id": "staff-otp-validity-600-seconds",
+      "file": "includes/class-auth.php",
+      "contains": "const RESET_TTL      = 600;"
+    },
+    {
+      "id": "athlete-otp-daily-default",
+      "file": "includes/class-club-operations.php",
+      "contains": "'portal_login_otp_daily_limit' => 6,"
+    },
+    {
+      "id": "athlete-otp-default-template",
+      "file": "includes/class-club-operations.php",
+      "contains": "'portal_login_otp_template' => 'کد ورود پورتال ورزشکار: {otp}؛ اعتبار ۵ دقیقه',"
+    },
+    {
+      "id": "wallet-engine-repair-remains-in-place",
+      "file": "includes/class-unified-wallet.php",
+      "contains": "private static function ensure_wallet_tables_transactional()"
+    },
+    {
+      "id": "wallet-repair-never-alters-core-or-woocommerce-tables",
+      "file": "includes/class-unified-wallet.php",
+      "contains": "Do not auto-convert WordPress/WooCommerce tables"
+    }
+  ]
+}
