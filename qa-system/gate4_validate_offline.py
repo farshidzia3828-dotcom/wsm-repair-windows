@@ -19,7 +19,7 @@ def main():
  for root in [a.project/'wsm-app/dist',a.project/'src-tauri']:
   for p in root.rglob('*') if root.exists() else []:
    if p.is_file() and p.suffix.lower() in EXT:
-    text=p.read_text(errors='ignore').lower()
+    text=p.read_text(encoding='utf-8-sig',errors='ignore').lower()
     for token in FORBIDDEN:
      if token in text:hits.append({'file':str(p.relative_to(a.project)),'token':token})
  offline=None;error=''

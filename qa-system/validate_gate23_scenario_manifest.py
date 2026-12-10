@@ -38,5 +38,5 @@ def main():
   elif labels!=baseline_labels:errors.append(f'{name}: app labels differ from baseline')
  keys=[r.get('key') for r in rows]
  if len(rows)!=125 or len(set(keys))!=125:errors.append('scenario keys must be exactly 125 unique values')
- report={'passed':not errors,'sha256':hashlib.sha256(a.manifest.read_bytes()).hexdigest(),'rows':len(rows),'viewports':len(groups),'errors':errors};a.output.parent.mkdir(parents=True,exist_ok=True);a.output.write_text(json.dumps(report,indent=2)+'\n');print(json.dumps(report));return 0 if not errors else 1
+ report={'passed':not errors,'sha256':hashlib.sha256(a.manifest.read_bytes()).hexdigest(),'rows':len(rows),'viewports':len(groups),'errors':errors};a.output.parent.mkdir(parents=True,exist_ok=True);a.output.write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8');print(json.dumps(report));return 0 if not errors else 1
 if __name__=='__main__':raise SystemExit(main())

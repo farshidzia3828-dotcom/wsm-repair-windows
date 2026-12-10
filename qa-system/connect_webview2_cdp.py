@@ -12,5 +12,5 @@ def main():
   for p in pages:
    rows.append({'url':p.url,'title':p.title(),'body_children':p.locator('body').evaluate('(e)=>e.children.length') if p.locator('body').count() else 0})
   evidence={'connected':True,'endpoint':a.endpoint,'contexts':len(browser.contexts),'pages':len(pages),'page_details':rows,'passed':all(r['body_children']>0 for r in rows)};browser.close()
- a.output.parent.mkdir(parents=True,exist_ok=True);a.output.write_text(json.dumps(evidence,ensure_ascii=False,indent=2)+'\n');print(json.dumps({'passed':evidence['passed'],'contexts':evidence['contexts'],'pages':evidence['pages']}));return 0 if evidence['passed'] else 1
+ a.output.parent.mkdir(parents=True,exist_ok=True);a.output.write_text(json.dumps(evidence,ensure_ascii=False,indent=2)+'\n',encoding='utf-8');print(json.dumps({'passed':evidence['passed'],'contexts':evidence['contexts'],'pages':evidence['pages']}));return 0 if evidence['passed'] else 1
 if __name__=='__main__':raise SystemExit(main())

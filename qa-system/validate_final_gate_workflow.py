@@ -43,12 +43,12 @@ def main():
  checkout=next((s for s in steps if str(s.get('uses','')).startswith('actions/checkout@')),{});checks['checkout_credentials_not_persisted']=checkout.get('with',{}).get('persist-credentials') is False
  gate7=next((s for s in steps if s.get('name')=='Gate 7 finalize release verdict'),{});upload=next((s for s in steps if s.get('name')=='Upload evidence'),{})
  checks['gate7_always']=str(gate7.get('if','')).strip()=='always()';checks['upload_always']=str(upload.get('if','')).strip()=='always()'
- text=a.workflow.read_text(errors='ignore');
+ text=a.workflow.read_text(encoding='utf-8-sig',errors='ignore');
  for n in range(7):checks[f'gate_{n}_json_referenced']=f'gate-{n}.json' in text
- gate7_source=a.workflow.resolve().parents[2]/'qa-system/gate7_finalize.py';gate7_text=gate7_source.read_text(errors='ignore') if gate7_source.is_file() else ''
+ gate7_source=a.workflow.resolve().parents[2]/'qa-system/gate7_finalize.py';gate7_text=gate7_source.read_text(encoding='utf-8-sig',errors='ignore') if gate7_source.is_file() else ''
  for n in range(8):checks[f'blocked_{n}_contract']=f'BLOCKED-{n}.md' in text or (n==7 and 'BLOCKED-7.md' in gate7_text)
  checks['final_report_generator_referenced']='gate7_finalize.py' in text
- checks['isolated_build_root']='RUNNER_TEMP' in text and 'GITHUB_ENV' in text and 'BUILD_ROOT' in text
+ checks['isolated_build_root']=all(v in text for v in ('RUNNER_TEMP','GITHUB_ENV','BUILD_ROOT','PYTHONUTF8',"PYTHONIOENCODING: utf-8"))
  checks['packaged_asset_evidence']=all(v in text for v in ('prepare_packaged_assets.py','packaged-asset-map.json',"packaged_assets='packaged-asset-map.json'"))
  checks['packaged_asset_hash_equality']="throw 'Absolute-path packaged asset preparation failed'" in text
  checks['python_toolchain_evidence']=all(v in text for v in ('record_python_toolchain.py','python-toolchain.json','python-freeze.txt',"python_toolchain='python-toolchain.json'","python_freeze='python-freeze.txt'"))
@@ -75,5 +75,5 @@ def main():
  checks['no_continue_on_error']='continue-on-error' not in text
  passed=not errors and all(checks.values())
  report={'passed':passed,'workflow':str(a.workflow),'sha256':hashlib.sha256(a.workflow.read_bytes()).hexdigest(),'validator_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),'step_count':len(steps),'checks':checks,'errors':errors}
- a.output.parent.mkdir(parents=True,exist_ok=True);a.output.write_text(json.dumps(report,indent=2)+'\n');print(json.dumps({'passed':passed,'checks':len(checks),'failed':sum(not v for v in checks.values()),'errors':errors}));return 0 if passed else 1
+ a.output.parent.mkdir(parents=True,exist_ok=True);a.output.write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8');print(json.dumps({'passed':passed,'checks':len(checks),'failed':sum(not v for v in checks.values()),'errors':errors}));return 0 if passed else 1
 if __name__=='__main__':raise SystemExit(main())
