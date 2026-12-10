@@ -143,6 +143,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "npm ci failed with exit code $LASTEXITCODE" }
           cargo generate-lockfile --manifest-path src-tauri\Cargo.toml
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path src-tauri\Cargo.lock)) { throw 'Cargo lockfile resolution failed' }
+          cargo fetch --locked --manifest-path src-tauri\Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "cargo fetch --locked failed with exit code $LASTEXITCODE" }
           Copy-Item package-lock.json "$env:EVIDENCE\resolved-package-lock.json"
           Copy-Item src-tauri\Cargo.lock "$env:EVIDENCE\resolved-Cargo.lock"
           @{ node=(node --version); npm=(npm --version); rustc=(rustc --version); cargo=(cargo --version); package_lock_sha256=(Get-FileHash package-lock.json -Algorithm SHA256).Hash.ToLower(); cargo_lock_sha256=(Get-FileHash src-tauri\Cargo.lock -Algorithm SHA256).Hash.ToLower(); npm_install_mode='package-lock-only then npm ci'; cargo_locked=$true } |
@@ -153,7 +155,7 @@ jobs:
         shell: pwsh
         working-directory: ${{ runner.temp }}\wsm-build\wp-store-manager
         run: |
-          npm run tauri build -- --debug --target x86_64-pc-windows-msvc --no-bundle --locked
+          npm run tauri build -- --debug --target x86_64-pc-windows-msvc --no-bundle
           $exe = Get-Item src-tauri\target\x86_64-pc-windows-msvc\debug\wsm-desktop.exe -ErrorAction SilentlyContinue
           if (-not $exe) { throw 'Debug executable missing' }
           $p = Start-Process $exe.FullName -PassThru
@@ -321,7 +323,7 @@ jobs:
       - name: Build release executable without bundles
         id: gate5_build
         working-directory: ${{ runner.temp }}\wsm-build\wp-store-manager
-        run: npm run tauri build -- --target x86_64-pc-windows-msvc --no-bundle --locked
+        run: npm run tauri build -- --target x86_64-pc-windows-msvc --no-bundle
 
       - name: Sign release executable with Azure Artifact Signing
         id: gate5_sign_executable
