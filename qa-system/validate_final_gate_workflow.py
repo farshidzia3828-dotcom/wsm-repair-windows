@@ -52,7 +52,7 @@ def main():
  checks['packaged_asset_evidence']=all(v in text for v in ('prepare_packaged_assets.py','packaged-asset-map.json',"packaged_assets='packaged-asset-map.json'"))
  checks['packaged_asset_hash_equality']="throw 'Absolute-path packaged asset preparation failed'" in text
  checks['python_toolchain_evidence']=all(v in text for v in ('record_python_toolchain.py','python-toolchain.json','python-freeze.txt',"python_toolchain='python-toolchain.json'","python_freeze='python-freeze.txt'"))
- checks['locked_dependencies']=all(v in text for v in ('npm install --package-lock-only','npm ci --ignore-scripts','cargo generate-lockfile','resolved-package-lock.json','resolved-Cargo.lock','dependency-toolchain.json','--no-bundle --locked'))
+ checks['locked_dependencies']=all(v in text for v in ('npm install --package-lock-only','npm ci --ignore-scripts','cargo generate-lockfile','resolved-package-lock.json','resolved-Cargo.lock','dependency-toolchain.json','cargo fetch --locked'))
  checks['trusted_webview2_runtime']=all(v in text for v in ('webview2-runtime-executable.json',"Name='msedgewebview2.exe'",'ParentProcessId -eq $p.Id','WebView2 runtime executable is not validly signed by Microsoft'))
  checks['clean_webview2_profile']=all(v in text for v in ('WEBVIEW2_USER_DATA_FOLDER','webview2-clean-profile.json',"clean_profile='webview2-clean-profile.json'",'empty_after_create=$empty','run_scoped=$true','populated_after_launch','WebView2 did not populate the isolated capture profile'))
  zip_step=next((s for s in steps if s.get('name')=='Update release ZIP after verified RELEASE READY'),{});zip_upload=next((s for s in steps if s.get('name')=='Upload verified release ZIP'),{})
