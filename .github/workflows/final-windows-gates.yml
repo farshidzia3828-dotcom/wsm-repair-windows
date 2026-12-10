@@ -10,6 +10,8 @@ permissions:
 env:
   EVIDENCE: ${{ github.workspace }}\parity-evidence
   PLUGIN: ${{ github.workspace }}\source68\wp-store-manager
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: utf-8
 
 jobs:
   windows-gates:
