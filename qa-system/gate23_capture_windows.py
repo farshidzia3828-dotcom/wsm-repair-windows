@@ -46,11 +46,13 @@ def main():
   sw=page.evaluate("async()=>({registrations:'serviceWorker' in navigator?(await navigator.serviceWorker.getRegistrations()).map(r=>({scope:new URL(r.scope).pathname,active:!!r.active})):[]})")
   return {'localStorage':scrub_local(local),'indexedDB':indexed,'serviceWorker':sw}
  def prepare(page):
-  page.wait_for_function("document.querySelectorAll('[data-app-id]').length>=24",timeout=15000)
+  # Locator waits use DOM queries through Playwright without JavaScript string
+  # evaluation, so production CSP can keep unsafe-eval disabled.
+  page.locator('[data-app-id]').nth(23).wait_for(state='attached',timeout=15000)
   child=next((f for f in page.frames if f!=page.main_frame),None)
   if child:
    child.wait_for_load_state('domcontentloaded');child.evaluate("()=>parent.postMessage({type:'WSM_APP_PERMISSIONS',authenticated:true,loaded:true,is_super_admin:true,permissions:['manage_options']},location.origin)")
-  page.wait_for_function("document.querySelectorAll('[data-app-id]').length>=25",timeout=15000)
+  page.locator('[data-app-id]').nth(24).wait_for(state='attached',timeout=15000)
  def capture(engine,page,s):
   page.set_viewport_size({'width':s['width'],'height':s['height']});page.wait_for_timeout(250);api_logs[engine].clear();console_logs[engine].clear();page.reload(wait_until='domcontentloaded');prepare(page)
   matches=page.locator(s['target_selector']);button=next((matches.nth(i) for i in range(matches.count()) if matches.nth(i).is_visible()),matches.first)
@@ -76,7 +78,17 @@ def main():
    wb=pw.chromium.connect_over_cdp(a.webview_cdp);wpages=[p for c in wb.contexts for p in c.pages];
    if not wpages:raise RuntimeError('WebView2 CDP exposed no page')
    wpage=wpages[0];wctx=wpage.context;wctx.route('**/*',lambda r:route('webview2',r));wctx.add_init_script(init);wpage.on('console',lambda m:console('webview2',m));wpage.on('response',lambda r:response_error('webview2',r));wpage.on('pageerror',lambda e:console_logs['webview2'].append({'type':'pageerror','text':str(e)}))
-   if a.webview_use_local_assets:wpage.goto(origin+'/desktop.html',wait_until='domcontentloaded')
+   if a.webview_use_local_assets:
+    wpage.goto(origin+'/desktop.html',wait_until='domcontentloaded')
+   else:
+    # A fresh production launch may already be on connect.html because the token is
+    # injected only after CDP attaches. Navigate within the real packaged Tauri
+    # origin (never to the local fixture server) before collecting evidence.
+    packaged=urlsplit(wpage.url)
+    if packaged.hostname not in ('tauri.localhost','localhost') or packaged.scheme not in ('http','https'):
+     raise RuntimeError(f'unexpected packaged WebView2 origin: {packaged.scheme}://{packaged.netloc}')
+    packaged_desktop=f'{packaged.scheme}://{packaged.netloc}/desktop.html'
+    wpage.goto(packaged_desktop,wait_until='domcontentloaded')
    cb=pw.chromium.launch(headless=True,executable_path=str(a.chromium_executable) if a.chromium_executable else None);cctx=cb.new_context(service_workers='allow');cctx.route('**/*',lambda r:route('chromium',r));cctx.add_init_script(init);cpage=cctx.new_page();cpage.on('console',lambda m:console('chromium',m));cpage.on('response',lambda r:response_error('chromium',r));cpage.on('pageerror',lambda e:console_logs['chromium'].append({'type':'pageerror','text':str(e)}));cpage.goto(origin+'/desktop.html',wait_until='domcontentloaded');wpage.reload(wait_until='domcontentloaded');cpage.wait_for_timeout(1500);wpage.wait_for_timeout(1500)
    prepare(cpage);prepare(wpage)
    def runtime(page,browser):
