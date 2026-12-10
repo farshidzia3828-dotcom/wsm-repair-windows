@@ -24,7 +24,7 @@ def main():
  shot={e:a.evidence/'gate-2-screenshots'/e for e in ('chromium','webview2')};trace={e:a.evidence/'gate-3-traces'/e for e in ('chromium','webview2')}
  for p in [*shot.values(),*trace.values()]:p.mkdir(parents=True,exist_ok=True)
  init="""(()=>{const fixed=1760000000000,NativeDate=Date;class FixedDate extends NativeDate{constructor(...a){super(...(a.length?a:[fixed]))}static now(){return fixed}};Object.defineProperty(window,'Date',{value:FixedDate});let seed=123456789;Math.random=()=>((seed=(1103515245*seed+12345)%2147483648)/2147483648);localStorage.setItem('wsm_api','https://rointansupplement.ir/wp-json/wsm/v1/');localStorage.setItem('wsm_token','capture-token');localStorage.setItem('wsm_refresh','capture-refresh');localStorage.setItem('wsm_sign_key','capture-sign');localStorage.setItem('wsm_device_id','1');localStorage.setItem('wsm_role','administrator');localStorage.removeItem('wsm_pending_login')})()"""
- api_logs={'chromium':[],'webview2':[]};console_logs={'chromium':[],'webview2':[]}
+ api_logs={'chromium':[],'webview2':[]};console_logs={'chromium':[],'webview2':[]};canonical_urls={}
  def route(engine,r):
   u=r.request.url
   if engine=='chromium' and u.startswith(origin):return r.continue_()
@@ -54,7 +54,12 @@ def main():
    child.wait_for_load_state('domcontentloaded');child.evaluate("()=>parent.postMessage({type:'WSM_APP_PERMISSIONS',authenticated:true,loaded:true,is_super_admin:true,permissions:['manage_options']},location.origin)")
   page.locator('[data-app-id]').nth(24).wait_for(state='attached',timeout=15000)
  def capture(engine,page,s):
-  page.set_viewport_size({'width':s['width'],'height':s['height']});page.wait_for_timeout(250);api_logs[engine].clear();console_logs[engine].clear();page.reload(wait_until='domcontentloaded');prepare(page)
+  page.set_viewport_size({'width':s['width'],'height':s['height']});page.wait_for_timeout(250);api_logs[engine].clear();console_logs[engine].clear()
+  # Re-enter the canonical page instead of reload(). WebView2 reload can keep a
+  # navigation pending indefinitely while routed subresources are settling.
+  # A committed main-document navigation plus DOM readiness below is stronger
+  # and does not depend on the load/domcontentloaded event firing again.
+  page.goto(canonical_urls[engine],wait_until='commit',timeout=15000);prepare(page)
   matches=page.locator(s['target_selector']);button=next((matches.nth(i) for i in range(matches.count()) if matches.nth(i).is_visible()),matches.first)
   if matches.count()==0:raise RuntimeError(f"{engine} missing target {s['target_selector']}")
   target=page
@@ -81,7 +86,8 @@ def main():
    if not wpages:raise RuntimeError('WebView2 CDP exposed no page')
    wpage=wpages[0];wctx=wpage.context;wctx.route('**/*',lambda r:route('webview2',r));wctx.add_init_script(init);wpage.on('console',lambda m:console('webview2',m));wpage.on('response',lambda r:response_error('webview2',r));wpage.on('pageerror',lambda e:console_logs['webview2'].append({'type':'pageerror','text':str(e)}))
    if a.webview_use_local_assets:
-    wpage.goto(origin+'/desktop.html',wait_until='domcontentloaded')
+    packaged_desktop=origin+'/desktop.html'
+    wpage.goto(packaged_desktop,wait_until='commit',timeout=15000)
    else:
     # A fresh production launch may already be on connect.html because the token is
     # injected only after CDP attaches. Navigate within the real packaged Tauri
@@ -90,8 +96,9 @@ def main():
     if packaged.hostname not in ('tauri.localhost','localhost') or packaged.scheme not in ('http','https'):
      raise RuntimeError(f'unexpected packaged WebView2 origin: {packaged.scheme}://{packaged.netloc}')
     packaged_desktop=f'{packaged.scheme}://{packaged.netloc}/desktop.html'
-    wpage.goto(packaged_desktop,wait_until='domcontentloaded')
-   cb=pw.chromium.launch(headless=True,executable_path=str(a.chromium_executable) if a.chromium_executable else None);cctx=cb.new_context(service_workers='allow');cctx.route('**/*',lambda r:route('chromium',r));cctx.add_init_script(init);cpage=cctx.new_page();cpage.on('console',lambda m:console('chromium',m));cpage.on('response',lambda r:response_error('chromium',r));cpage.on('pageerror',lambda e:console_logs['chromium'].append({'type':'pageerror','text':str(e)}));cpage.goto(origin+'/desktop.html',wait_until='domcontentloaded');wpage.reload(wait_until='domcontentloaded');cpage.wait_for_timeout(1500);wpage.wait_for_timeout(1500)
+    wpage.goto(packaged_desktop,wait_until='commit',timeout=15000)
+   chromium_desktop=origin+'/desktop.html';canonical_urls.update({'chromium':chromium_desktop,'webview2':packaged_desktop})
+   cb=pw.chromium.launch(headless=True,executable_path=str(a.chromium_executable) if a.chromium_executable else None);cctx=cb.new_context(service_workers='allow');cctx.route('**/*',lambda r:route('chromium',r));cctx.add_init_script(init);cpage=cctx.new_page();cpage.on('console',lambda m:console('chromium',m));cpage.on('response',lambda r:response_error('chromium',r));cpage.on('pageerror',lambda e:console_logs['chromium'].append({'type':'pageerror','text':str(e)}));cpage.goto(chromium_desktop,wait_until='commit',timeout=15000);cpage.wait_for_timeout(1500);wpage.wait_for_timeout(1500)
    prepare(cpage);prepare(wpage)
    def runtime(page,browser):
     data=page.evaluate("""()=>{const c=document.createElement('canvas'),g=c.getContext('webgl')||c.getContext('experimental-webgl'),x=g&&g.getExtension('WEBGL_debug_renderer_info');return{user_agent:navigator.userAgent,platform:navigator.platform,language:navigator.language,color_depth:screen.colorDepth,pixel_depth:screen.pixelDepth,device_pixel_ratio:devicePixelRatio,hardware_concurrency:navigator.hardwareConcurrency,reduced_motion:matchMedia('(prefers-reduced-motion: reduce)').matches,gpu_vendor:x?g.getParameter(x.UNMASKED_VENDOR_WEBGL):'',gpu_renderer:x?g.getParameter(x.UNMASKED_RENDERER_WEBGL):''}}""");data['browser_version']=browser.version;return data
