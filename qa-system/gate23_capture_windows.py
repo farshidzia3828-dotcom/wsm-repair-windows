@@ -2,7 +2,7 @@
 """Capture canonical Gate 2 screenshots and Gate 3 traces from Chromium and a WebView2 CDP page.
 The WebView2 debug application must already be running on the supplied CDP endpoint.
 """
-import argparse,hashlib,http.server,json,mimetypes,socketserver,threading
+import argparse,hashlib,http.server,json,mimetypes,socketserver,threading,time
 from pathlib import Path
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
@@ -45,14 +45,23 @@ def main():
   indexed=page.evaluate("async()=>indexedDB.databases?await indexedDB.databases():[]")
   sw=page.evaluate("async()=>({registrations:'serviceWorker' in navigator?(await navigator.serviceWorker.getRegistrations()).map(r=>({scope:new URL(r.scope).pathname,active:!!r.active})):[]})")
   return {'localStorage':scrub_local(local),'indexedDB':indexed,'serviceWorker':sw}
+ def wait_app_count(page,minimum,timeout_ms=30000):
+  # Poll count from Python instead of locator.wait_for(). The desktop navigation
+  # re-renders its button list, so an nth locator can detach between resolution
+  # and Playwright's actionability check even when the button is already visible.
+  deadline=time.monotonic()+timeout_ms/1000;stable=0;last=-1
+  while time.monotonic()<deadline:
+   if page.is_closed():raise RuntimeError(f'page closed while waiting for {minimum} app buttons')
+   last=page.locator('[data-app-id]').count();stable=stable+1 if last>=minimum else 0
+   if stable>=3:return last
+   page.wait_for_timeout(100)
+  raise RuntimeError(f'app button readiness timed out: expected>={minimum}, observed={last}, url={page.url}')
  def prepare(page):
-  # Locator waits use DOM queries through Playwright without JavaScript string
-  # evaluation, so production CSP can keep unsafe-eval disabled.
-  page.locator('[data-app-id]').nth(23).wait_for(state='attached',timeout=15000)
+  wait_app_count(page,24)
   child=next((f for f in page.frames if f!=page.main_frame),None)
   if child:
    child.wait_for_load_state('domcontentloaded');child.evaluate("()=>parent.postMessage({type:'WSM_APP_PERMISSIONS',authenticated:true,loaded:true,is_super_admin:true,permissions:['manage_options']},location.origin)")
-  page.locator('[data-app-id]').nth(24).wait_for(state='attached',timeout=15000)
+  wait_app_count(page,25)
  def capture(engine,page,s):
   page.set_viewport_size({'width':s['width'],'height':s['height']});page.wait_for_timeout(250);api_logs[engine].clear();console_logs[engine].clear()
   # Re-enter the canonical page instead of reload(). WebView2 reload can keep a
