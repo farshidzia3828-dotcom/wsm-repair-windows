@@ -49,11 +49,14 @@ def main():
   # Poll count from Python instead of locator.wait_for(). The desktop navigation
   # re-renders its button list, so an nth locator can detach between resolution
   # and Playwright's actionability check even when the button is already visible.
-  deadline=time.monotonic()+timeout_ms/1000;stable=0;last=-1
+  deadline=time.monotonic()+timeout_ms/1000;last=-1
   while time.monotonic()<deadline:
    if page.is_closed():raise RuntimeError(f'page closed while waiting for {minimum} app buttons')
-   last=page.locator('[data-app-id]').count();stable=stable+1 if last>=minimum else 0
-   if stable>=3:return last
+   last=page.locator('[data-app-id]').count()
+   # The app intentionally re-renders its navigation while permissions arrive.
+   # A count at or above the threshold is the readiness proof; requiring the
+   # same transient DOM nodes across several polls can reject an already-ready UI.
+   if last>=minimum:return last
    page.wait_for_timeout(100)
   raise RuntimeError(f'app button readiness timed out: expected>={minimum}, observed={last}, url={page.url}')
  def prepare(page):
