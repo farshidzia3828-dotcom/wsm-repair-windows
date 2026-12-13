@@ -79,7 +79,13 @@ def main():
    try:button.click(force=True,timeout=1000)
    except Exception:button.dispatch_event('click')
   if s['app_id'] in ('pos','attendance'):
-   with page.expect_popup() as event:activate()
+   # Browser mode uses window.open (a popup owned by the page). Tauri mode uses
+   # WebviewWindow, which creates a context page without a popup relationship.
+   # Waiting for page.expect_popup in Tauri therefore always times out.
+   if engine=='chromium':
+    with page.expect_popup(timeout=30000) as event:activate()
+   else:
+    with page.context.expect_page(timeout=30000) as event:activate()
    target=event.value;target.on('console',lambda m:console(engine,m));target.on('response',lambda r:response_error(engine,r));target.on('pageerror',lambda e:console_logs[engine].append({'type':'pageerror','text':str(e)}));target.set_viewport_size({'width':s['width'],'height':s['height']});target.wait_for_load_state('domcontentloaded');target.wait_for_timeout(500)
   else:activate();page.wait_for_timeout(500)
   # Do not inject an inline style: production CSP intentionally blocks it.
