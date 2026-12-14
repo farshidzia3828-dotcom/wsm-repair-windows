@@ -32,7 +32,7 @@ def main() -> int:
     ap.add_argument("--webview2", type=Path, required=True)
     ap.add_argument("--output", type=Path, required=True)
     ap.add_argument("--scenario-manifest", type=Path, required=True)
-    ap.add_argument("--expected-pairs", type=int, default=EXPECTED_PAIRS, help="R23 preflight may require exactly 2; canonical Gate 2 remains 125")
+    ap.add_argument("--expected-pairs", type=int, default=EXPECTED_PAIRS, help="targeted preflight may require 2 or 4; canonical Gate 2 remains 125")
     args = ap.parse_args()
     if args.expected_pairs not in (2, 4, EXPECTED_PAIRS): raise SystemExit('expected-pairs must be 2/4 (targeted preflight) or 125 (canonical Gate 2)')
     left, right = files(args.chromium), files(args.webview2)
