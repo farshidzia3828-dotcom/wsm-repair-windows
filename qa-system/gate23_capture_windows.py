@@ -117,6 +117,20 @@ def main():
    if last>=minimum:return last
    page.wait_for_timeout(100)
   raise RuntimeError(f'app button readiness timed out: expected>={minimum}, observed={last}, url={page.url}')
+ def wait_visual_ready(page,timeout_ms=30000):
+  """Fail closed until every current frame has left loading/skeleton state."""
+  deadline=time.monotonic()+timeout_ms/1000;last=[];stable=0;prior=''
+  while time.monotonic()<deadline:
+   rows=[]
+   for frame in page.frames:
+    try:
+     rows.append(frame.evaluate("""()=>({url:location.pathname+location.hash,ready:document.readyState,skeletons:document.querySelectorAll('.skeleton,[data-skeleton]').length,busy:document.querySelectorAll('[aria-busy="true"]').length,rootChildren:document.querySelector('#root')?.childElementCount??-1,textLength:(document.body?.innerText||'').trim().length,pendingSheets:[...document.querySelectorAll('link[rel="stylesheet"]')].filter(x=>!x.sheet).map(x=>x.href)})"""))
+    except Exception as exc:rows.append({'error':type(exc).__name__})
+   signature=json.dumps(rows,ensure_ascii=False,sort_keys=True);stable=stable+1 if signature==prior else 0;prior=signature;last=rows
+   complete=rows and all(not r.get('error') and r.get('ready')=='complete' and r.get('skeletons')==0 and r.get('busy')==0 and not r.get('pendingSheets') and r.get('textLength',0)>0 for r in rows)
+   if complete and stable>=2:return rows
+   page.wait_for_timeout(100)
+  raise RuntimeError(f'visual readiness timed out; frames={json.dumps(last,ensure_ascii=False,sort_keys=True)}')
  def prepare(page):
   wait_app_count(page,24)
   # Club iframe documents can replace their execution context while the shell
@@ -198,9 +212,9 @@ def main():
     window_targets[window_key]=target;normalize_page(target);target.on('console',lambda m:console(engine,m));target.on('response',lambda r:response_error(engine,r));target.on('pageerror',lambda e:console_logs[engine].append({'type':'pageerror','text':str(e)}));target.wait_for_load_state('domcontentloaded')
    target.set_viewport_size({'width':s['width'],'height':s['height']});target.wait_for_timeout(500);normalize_page(target);reset_render_state(target)
   else:activate();page.wait_for_timeout(500);normalize_page(page);reset_render_state(page)
-  # Do not inject an inline style: production CSP intentionally blocks it.
-  # Playwright's screenshot animations='disabled' option below provides the
-  # deterministic capture policy without weakening or bypassing production CSP.
+  # Do not inject an inline style. R24 proves the app has actually left its
+  # skeleton/loading state in every frame before any pixel evidence is captured.
+  visual_readiness=wait_visual_ready(target)
   readiness=target.evaluate("""async()=>{let timedOut=false;const resources=(async()=>{if(document.fonts&&document.fonts.ready)await document.fonts.ready;await Promise.all([...document.images].map(i=>i.complete?null:new Promise(r=>{i.addEventListener('load',r,{once:true});i.addEventListener('error',r,{once:true})})))})();await Promise.race([resources,new Promise(r=>setTimeout(()=>{timedOut=true;r()},10000))]);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));let prior='',same=0,storageStable=false;for(let i=0;i<50;i++){const now=JSON.stringify(Object.fromEntries(Object.keys(localStorage).sort().map(k=>[k,localStorage.getItem(k)])));same=now===prior?same+1:0;prior=now;if(same>=2){storageStable=true;break}await new Promise(r=>setTimeout(r,100))}return{resource_wait_timed_out:timedOut,storage_stable:storageStable,motion_policy:'cdp-animation-playback-frozen'}}""")
   # Activation can replace/navigate the club iframe after the earlier pass.
   # Normalize the final frame documents, including the newly-created document.
@@ -214,7 +228,7 @@ def main():
   # Two immediate captures are the fail-closed stability proof. Avoid repeated
   # raw-CDP captures, which can backlog the compositor during long suites.
   first=target.screenshot(type='png',timeout=30000,caret='hide');second=target.screenshot(type='png',timeout=30000,caret='hide');capture_hashes=[hashlib.sha256(first).hexdigest(),hashlib.sha256(second).hexdigest()];png.write_bytes(second);stability['repeat_screenshot_identical']=first==second
-  diagnostic={'scenario':key,'engine':engine,'png_dimensions':png_dimensions(png),'capture_attempts':2,'capture_hashes':capture_hashes,'frame_diagnostics':frame_diagnostics(target),'cdp_layout_metrics':cdp_layout_metrics(target)};diagnostic_out=diagnostics[engine]/(key+'.json');diagnostic_out.parent.mkdir(parents=True,exist_ok=True);diagnostic_out.write_text(json.dumps(diagnostic,ensure_ascii=False,sort_keys=True)+'\n',encoding='utf-8')
+  diagnostic={'scenario':key,'engine':engine,'png_dimensions':png_dimensions(png),'capture_attempts':2,'capture_hashes':capture_hashes,'visual_readiness':visual_readiness,'frame_diagnostics':frame_diagnostics(target),'cdp_layout_metrics':cdp_layout_metrics(target)};diagnostic_out=diagnostics[engine]/(key+'.json');diagnostic_out.parent.mkdir(parents=True,exist_ok=True);diagnostic_out.write_text(json.dumps(diagnostic,ensure_ascii=False,sort_keys=True)+'\n',encoding='utf-8')
   html=target.content();metrics=target.evaluate("""()=>{const b=getComputedStyle(document.body),h=getComputedStyle(document.documentElement);return{inner_width:innerWidth,inner_height:innerHeight,device_pixel_ratio:devicePixelRatio,render_environment:{body_font_family:b.fontFamily,body_font_size:b.fontSize,body_font_weight:b.fontWeight,direction:h.direction,color_scheme:h.colorScheme,fonts:[...document.fonts].map(f=>({family:f.family,style:f.style,weight:f.weight,status:f.status})).sort((a,z)=>JSON.stringify(a).localeCompare(JSON.stringify(z)))}}}""");dom={'active_app_id':s['app_id'],'title':target.title(),'url_path':urlsplit(target.url).path,'html_sha256':sha_text(html),'render_readiness':readiness,'render_stability':stability,**metrics}
   unique_console=[json.loads(v) for v in sorted({json.dumps(v,ensure_ascii=False,sort_keys=True) for v in console_logs[engine]})]
   unique_api=[json.loads(v) for v in sorted({json.dumps(v,sort_keys=True) for v in api_logs[engine]})];payload={'scenario':key,'dom':dom,'api':unique_api,'console':unique_console,'storage':storage(target)};out=trace[engine]/(key+'.json');out.parent.mkdir(parents=True,exist_ok=True);out.write_text(json.dumps(payload,ensure_ascii=False,sort_keys=True)+'\n',encoding='utf-8')
