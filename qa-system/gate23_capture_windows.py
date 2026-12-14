@@ -168,10 +168,15 @@ def main():
      # so poll the context target list after activation instead of requiring the
      # popup/page event edge.
      before=set(page.context.pages);activate();deadline=time.monotonic()+30;target=None
+     route_marker='club=pos' if s['app_id']=='pos' else 'club=attendance'
      while time.monotonic()<deadline:
       candidates=[p for p in page.context.pages if p is not page and not p.is_closed()]
+      matching=[p for p in candidates if route_marker in p.url]
       fresh=[p for p in candidates if p not in before]
-      if fresh or candidates:target=(fresh or candidates)[-1];break
+      if matching:target=matching[-1];break
+      # Compatibility fallback for a future shared-environment Tauri fix where
+      # windows are created dynamically rather than predeclared by QA config.
+      if fresh:target=fresh[-1];break
       page.wait_for_timeout(100)
      if target is None:
       try:
@@ -205,15 +210,11 @@ def main():
   with sync_playwright() as pw:
    wb=pw.chromium.connect_over_cdp(a.webview_cdp);wpages=[p for c in wb.contexts for p in c.pages];
    if not wpages:raise RuntimeError('WebView2 CDP exposed no page')
-   wpage=wpages[0];wctx=wpage.context
-   # A previous aborted QA capture may leave fixed-label native windows alive.
-   # Close all secondary targets before starting a new canonical run.
-   closed_stale=False
-   for stale in list(wctx.pages):
-    if stale is not wpage and not stale.is_closed():
-     try:stale.close();closed_stale=True
-     except Exception:pass
-   if closed_stale:wpage.wait_for_timeout(1000)
+   # The QA-only Tauri config precreates hidden POS/attendance webviews with the
+   # exact same WebView2 arguments as main. Never rely on CDP target order.
+   mains=[p for p in wpages if '/desktop.html' in p.url]
+   if len(mains)!=1:raise RuntimeError(f'WebView2 CDP expected exactly one desktop main target; pages={[p.url for p in wpages]}')
+   wpage=mains[0];wctx=wpage.context
    wctx.route('**/*',lambda r:route('webview2',r));wctx.add_init_script(init);wpage.on('console',lambda m:console('webview2',m));wpage.on('response',lambda r:response_error('webview2',r));wpage.on('pageerror',lambda e:console_logs['webview2'].append({'type':'pageerror','text':str(e)}))
    if a.webview_use_local_assets:
     packaged_desktop=origin+'/desktop.html'
