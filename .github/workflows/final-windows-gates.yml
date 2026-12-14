@@ -279,7 +279,13 @@ jobs:
         shell: pwsh
         run: Set-Content "$env:EVIDENCE\BLOCKED-2.md" -Value "# RELEASE BLOCKED — Gate 2`n`nCanonical Chromium/WebView2 screenshot and trace capture failed." -Encoding utf8
 
+      - name: R22 analyze captured PNG geometry and global differences
+        id: r22_png_analysis
+        shell: pwsh
+        run: python qa-system/diagnostic_png_analysis.py --evidence "$env:EVIDENCE"
+
       - name: Gate 2 compare 125 Chromium and WebView2 screenshot pairs
+        id: gate2_compare
         shell: pwsh
         run: |
           $chromium = "$env:EVIDENCE\gate-2-screenshots\chromium"
@@ -295,6 +301,11 @@ jobs:
             Set-Content "$env:EVIDENCE\BLOCKED-2.md" -Value $blocked -Encoding utf8
             throw "Gate 2 failed with exit code $LASTEXITCODE"
           }
+
+      - name: R22 build Gate 2 diagnostic report
+        if: always() && steps.gate23_capture.outcome == 'success'
+        shell: pwsh
+        run: python qa-system/build_gate2_diagnostic_report.py --evidence "$env:EVIDENCE"
 
       - name: Gate 3 compare 125 Chromium and WebView2 interaction traces
         shell: pwsh
