@@ -173,7 +173,11 @@ def main():
       fresh=[p for p in candidates if p not in before]
       if fresh or candidates:target=(fresh or candidates)[-1];break
       page.wait_for_timeout(100)
-     if target is None:raise RuntimeError(f"{engine} native window target did not appear for {s['app_id']}; pages={[p.url for p in page.context.pages]}")
+     if target is None:
+      try:
+       native=page.evaluate("""async id=>{const api=window.__TAURI__&&window.__TAURI__.webviewWindow;let windows=[],error='';try{windows=api&&typeof api.getAllWebviewWindows==='function'?(await api.getAllWebviewWindows()).map(w=>({label:w.label})):[]}catch(e){error=String(e&&e.message||e)}const toast=document.querySelector('#toast');const button=document.querySelector(`[data-app-id="${id}"]`);return{tauri_global:!!window.__TAURI__,internals:!!window.__TAURI_INTERNALS__,api_present:!!api,webview_window_constructor:!!(api&&typeof api.WebviewWindow==='function'),api_keys:api?Object.keys(api).sort():[],windows,error,toast:toast?toast.textContent:'',toast_error:!!(toast&&toast.classList.contains('is-error')),button_pressed:button?button.getAttribute('aria-pressed'):null}}""",s['app_id'])
+      except Exception as exc:native={'diagnostic_error':type(exc).__name__+': '+str(exc)}
+      raise RuntimeError(f"{engine} native window target did not appear for {s['app_id']}; pages={[p.url for p in page.context.pages]}; native_diagnostic={json.dumps(native,ensure_ascii=False,sort_keys=True)}")
     if engine=='chromium':target=event.value
     window_targets[window_key]=target;normalize_page(target);target.on('console',lambda m:console(engine,m));target.on('response',lambda r:response_error(engine,r));target.on('pageerror',lambda e:console_logs[engine].append({'type':'pageerror','text':str(e)}));target.wait_for_load_state('domcontentloaded')
    target.set_viewport_size({'width':s['width'],'height':s['height']});target.wait_for_timeout(500);normalize_page(target);reset_render_state(target)
