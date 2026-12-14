@@ -238,14 +238,15 @@ jobs:
           $exe = Get-Item "$env:BUILD_ROOT\src-tauri\target\x86_64-pc-windows-msvc\debug\wsm-desktop.exe" -ErrorAction Stop
           $canonical = Get-Content "$env:EVIDENCE\gate23-scenarios.json" -Raw | ConvertFrom-Json
 
-          # R23 mandatory two-scenario A/B. Do not spend a full 125-scenario run
-          # unless the CSP style-src correction proves exact visual parity here.
+          # R24 mandatory four-scenario preflight. It covers the two already-proven
+          # native cases plus the larger shell/iframe cases that exposed skeleton
+          # capture. Do not run all 125 unless exact parity is 4/4.
           $preflight = Join-Path $env:EVIDENCE 'r23-preflight'
           Remove-Item $preflight -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force $preflight | Out-Null
-          $preflightKeys = @('800x600/02-club-dashboard','800x600/03-pos')
+          $preflightKeys = @('800x600/02-club-dashboard','800x600/03-pos','1024x768/02-club-dashboard','1366x768/01-site-dashboard')
           $preflightScenarios = @($canonical.scenarios | Where-Object { $_.key -in $preflightKeys })
-          if ($preflightScenarios.Count -ne 2) { throw 'R23 preflight scenarios are missing from the canonical manifest' }
+          if ($preflightScenarios.Count -ne 4) { throw 'R24 preflight scenarios are missing from the canonical manifest' }
           @{ scenarios=$preflightScenarios } | ConvertTo-Json -Depth 20 | Set-Content "$preflight\gate23-scenarios.json" -Encoding utf8
           $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP 'webview2-profile-r23-preflight'
           Remove-Item $env:WEBVIEW2_USER_DATA_FOLDER -Recurse -Force -ErrorAction SilentlyContinue
@@ -259,8 +260,8 @@ jobs:
           try {
             python qa-system/gate23_capture_windows.py --project $env:BUILD_ROOT --evidence $preflight --webview-cdp http://127.0.0.1:9222 --chromium-executable $chromium
             if ($LASTEXITCODE -ne 0) { throw "R23 two-scenario capture failed with exit code $LASTEXITCODE" }
-            python qa-system/gate2_compare_pairs.py --chromium "$preflight\gate-2-screenshots\chromium" --webview2 "$preflight\gate-2-screenshots\webview2" --scenario-manifest "$preflight\gate23-scenarios.json" --expected-pairs 2 --output "$preflight\gate-2-preflight.json"
-            if ($LASTEXITCODE -ne 0) { throw "R23 preflight failed: exact visual parity was not 2/2; full 125 run intentionally blocked" }
+            python qa-system/gate2_compare_pairs.py --chromium "$preflight\gate-2-screenshots\chromium" --webview2 "$preflight\gate-2-screenshots\webview2" --scenario-manifest "$preflight\gate23-scenarios.json" --expected-pairs 4 --output "$preflight\gate-2-preflight.json"
+            if ($LASTEXITCODE -ne 0) { throw "R24 preflight failed: exact visual parity was not 4/4; full 125 run intentionally blocked" }
           } finally {
             Stop-Process $preflightProcess.Id -Force -ErrorAction SilentlyContinue
             Get-Process wsm-desktop -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
