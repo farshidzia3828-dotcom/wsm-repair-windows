@@ -160,7 +160,7 @@ jobs:
           # WebView2 Runtime 150+ ignores WEBVIEW2_* debug switches for elevated hosts.
           # Tauri's additionalBrowserArgs sends the switch through the WebView2 API instead.
           $debugConfig = Join-Path $env:RUNNER_TEMP 'tauri-debug-cdp.json'
-          @{ app=@{ windows=@(@{ label='main'; title='WP Store Manager Desktop'; width=1440; height=900; minWidth=960; minHeight=640; resizable=$true; fullscreen=$false; additionalBrowserArgs='--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1' }) } } |
+          @{ app=@{ windows=@(@{ label='main'; title='WP Store Manager Desktop'; width=1440; height=900; minWidth=960; minHeight=640; resizable=$true; fullscreen=$false; additionalBrowserArgs='--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 --hide-scrollbars' }) } } |
             ConvertTo-Json -Depth 8 | Set-Content $debugConfig -Encoding utf8
           npm run tauri build -- --debug --target x86_64-pc-windows-msvc --no-bundle --config $debugConfig
           if ($LASTEXITCODE -ne 0) { throw "Tauri debug build failed with exit code $LASTEXITCODE" }
@@ -215,7 +215,54 @@ jobs:
           $edgeTrusted=$edgeSig.Status -eq 'Valid' -and $edgeSig.SignerCertificate -and $edgeSig.SignerCertificate.Subject -match 'Microsoft Corporation'
           if (-not $edgeTrusted) { throw 'Chromium/Edge baseline executable is not validly signed by Microsoft' }
           @{ passed=$true; role='Chromium baseline'; product=$edgeFile.VersionInfo.ProductName; file_version=$edgeFile.VersionInfo.FileVersion; signature=$edgeSig.Status.ToString(); signer=$edgeSig.SignerCertificate.Subject; sha256=(Get-FileHash $edgeFile.FullName -Algorithm SHA256).Hash.ToLower() } | ConvertTo-Json | Set-Content "$env:EVIDENCE\chromium-baseline-executable.json" -Encoding utf8
-          python qa-system/gate23_capture_windows.py --project $env:BUILD_ROOT --evidence $env:EVIDENCE --webview-cdp http://127.0.0.1:9222 --chromium-executable $chromium
+
+          # A long-lived WebView2 compositor accumulates frame/raster state across
+          # all 125 captures. Isolate each 25-scenario viewport in a fresh Tauri
+          # process and a fresh WebView2 profile, then merge canonical evidence.
+          Get-Process wsm-desktop -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          $exe = Get-Item "$env:BUILD_ROOT\src-tauri\target\x86_64-pc-windows-msvc\debug\wsm-desktop.exe" -ErrorAction Stop
+          $canonical = Get-Content "$env:EVIDENCE\gate23-scenarios.json" -Raw | ConvertFrom-Json
+          $viewports = @('800x600','1024x768','1366x768','1920x1080','2560x1440')
+          foreach ($viewport in $viewports) {
+            $part = Join-Path $env:RUNNER_TEMP "gate23-$viewport"
+            Remove-Item $part -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force $part | Out-Null
+            @{ scenarios=@($canonical.scenarios | Where-Object { $_.viewport -eq $viewport }) } |
+              ConvertTo-Json -Depth 20 | Set-Content "$part\gate23-scenarios.json" -Encoding utf8
+            if (@($canonical.scenarios | Where-Object { $_.viewport -eq $viewport }).Count -ne 25) { throw "Viewport $viewport does not contain exactly 25 scenarios" }
+
+            $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP "webview2-profile-$viewport"
+            Remove-Item $env:WEBVIEW2_USER_DATA_FOLDER -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force $env:WEBVIEW2_USER_DATA_FOLDER | Out-Null
+            $p = Start-Process $exe.FullName -PassThru
+            $ready=$false
+            for ($attempt=0; $attempt -lt 60; $attempt++) {
+              try { Invoke-RestMethod http://127.0.0.1:9222/json/version -TimeoutSec 2 | Out-Null; $ready=$true; break } catch { Start-Sleep -Milliseconds 500 }
+            }
+            if (-not $ready) { Stop-Process $p.Id -Force -ErrorAction SilentlyContinue; throw "WebView2 CDP did not become ready for $viewport" }
+            try {
+              python qa-system/gate23_capture_windows.py --project $env:BUILD_ROOT --evidence $part --webview-cdp http://127.0.0.1:9222 --chromium-executable $chromium
+              if ($LASTEXITCODE -ne 0) { throw "Gate 2/3 capture failed for $viewport with exit code $LASTEXITCODE" }
+            } finally {
+              Stop-Process $p.Id -Force -ErrorAction SilentlyContinue
+              Get-Process wsm-desktop -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+              Start-Sleep -Seconds 2
+            }
+            foreach ($kind in @('gate-2-screenshots','gate-3-traces','gate23-diagnostics')) {
+              foreach ($engine in @('chromium','webview2')) {
+                $source = Join-Path $part "$kind\$engine"
+                $destination = Join-Path $env:EVIDENCE "$kind\$engine"
+                New-Item -ItemType Directory -Force $destination | Out-Null
+                Copy-Item "$source\*" $destination -Recurse -Force
+              }
+            }
+            Copy-Item "$part\gate23-runtime-environment.json" "$env:EVIDENCE\gate23-runtime-environment-$viewport.json" -Force
+          }
+          Copy-Item "$env:EVIDENCE\gate23-runtime-environment-2560x1440.json" "$env:EVIDENCE\gate23-runtime-environment.json" -Force
+          "TAURI_DEBUG_PID=" | Out-File $env:GITHUB_ENV -Append
+          $screenshots=@(Get-ChildItem "$env:EVIDENCE\gate-2-screenshots" -Filter *.png -Recurse -File)
+          $traces=@(Get-ChildItem "$env:EVIDENCE\gate-3-traces" -Filter *.json -Recurse -File)
+          if ($screenshots.Count -ne 250 -or $traces.Count -ne 250) { throw "Merged Gate 2/3 evidence count is invalid: screenshots=$($screenshots.Count), traces=$($traces.Count)" }
 
       - name: Write Gate 2 blocked artifact when capture fails
         if: failure() && steps.gate23_capture.outcome == 'failure'
