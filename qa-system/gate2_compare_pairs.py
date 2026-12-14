@@ -32,10 +32,12 @@ def main() -> int:
     ap.add_argument("--webview2", type=Path, required=True)
     ap.add_argument("--output", type=Path, required=True)
     ap.add_argument("--scenario-manifest", type=Path, required=True)
+    ap.add_argument("--expected-pairs", type=int, default=EXPECTED_PAIRS, help="R23 preflight may require exactly 2; canonical Gate 2 remains 125")
     args = ap.parse_args()
+    if args.expected_pairs not in (2, EXPECTED_PAIRS): raise SystemExit('expected-pairs must be 2 (R23 preflight) or 125 (canonical Gate 2)')
     left, right = files(args.chromium), files(args.webview2)
     manifest=json.loads(args.scenario_manifest.read_text(encoding='utf-8-sig'));expected_names=[x['key'] for x in manifest.get('scenarios',[])];expected_shapes={x['key']:[x['height'],x['width'],3] for x in manifest.get('scenarios',[])}
-    if len(expected_names)!=EXPECTED_PAIRS or len(set(expected_names))!=EXPECTED_PAIRS: raise SystemExit('scenario manifest must contain exactly 125 unique keys')
+    if len(expected_names)!=args.expected_pairs or len(set(expected_names))!=args.expected_pairs: raise SystemExit(f'scenario manifest must contain exactly {args.expected_pairs} unique keys')
     names = sorted(set(left) | set(right))
     rows = []
     for name in names:
@@ -56,12 +58,12 @@ def main() -> int:
         row.update({"ssim": score,"diff_percent":diff_percent,"mean_abs_channel_error":float(delta.mean()),"max_channel_delta":int(delta.max()),"diff_percent_delta_gt_1":float((pixel_delta>1).mean()*100.0),"diff_percent_delta_gt_2":float((pixel_delta>2).mean()*100.0),"diff_percent_delta_gt_5":float((pixel_delta>5).mean()*100.0),"diff_percent_delta_gt_10":float((pixel_delta>10).mean()*100.0),"diff_bounding_box_xyxy":bbox,"passed": math.isfinite(score) and math.isfinite(diff_percent) and score >= MIN_SSIM and diff_percent <= MAX_DIFF_PERCENT})
         rows.append(row)
     report = {
-        "gate": 2, "expected_pairs": EXPECTED_PAIRS, "actual_pair_names": len(names), "scenario_manifest": str(args.scenario_manifest), "scenario_manifest_sha256": digest(args.scenario_manifest), "scenario_keys_match": set(names)==set(expected_names),
+        "gate": 2, "expected_pairs": args.expected_pairs, "actual_pair_names": len(names), "scenario_manifest": str(args.scenario_manifest), "scenario_manifest_sha256": digest(args.scenario_manifest), "scenario_keys_match": set(names)==set(expected_names),
         "thresholds": {"ssim_min": MIN_SSIM, "diff_percent_max": MAX_DIFF_PERCENT},
         "passed_pairs": sum(bool(x["passed"]) for x in rows),
         "failed_pairs": sum(not bool(x["passed"]) for x in rows), "pairs": rows,
     }
-    report["passed"] = len(names) == EXPECTED_PAIRS and report["scenario_keys_match"] and report["passed_pairs"] == EXPECTED_PAIRS
+    report["passed"] = len(names) == args.expected_pairs and report["scenario_keys_match"] and report["passed_pairs"] == args.expected_pairs
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({k: report[k] for k in ("passed", "expected_pairs", "actual_pair_names", "passed_pairs", "failed_pairs")}))
