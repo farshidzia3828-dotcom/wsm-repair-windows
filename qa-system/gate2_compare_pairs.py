@@ -34,7 +34,7 @@ def main() -> int:
     ap.add_argument("--scenario-manifest", type=Path, required=True)
     ap.add_argument("--expected-pairs", type=int, default=EXPECTED_PAIRS, help="R23 preflight may require exactly 2; canonical Gate 2 remains 125")
     args = ap.parse_args()
-    if args.expected_pairs not in (2, EXPECTED_PAIRS): raise SystemExit('expected-pairs must be 2 (R23 preflight) or 125 (canonical Gate 2)')
+    if args.expected_pairs not in (2, 4, EXPECTED_PAIRS): raise SystemExit('expected-pairs must be 2/4 (targeted preflight) or 125 (canonical Gate 2)')
     left, right = files(args.chromium), files(args.webview2)
     manifest=json.loads(args.scenario_manifest.read_text(encoding='utf-8-sig'));expected_names=[x['key'] for x in manifest.get('scenarios',[])];expected_shapes={x['key']:[x['height'],x['width'],3] for x in manifest.get('scenarios',[])}
     if len(expected_names)!=args.expected_pairs or len(set(expected_names))!=args.expected_pairs: raise SystemExit(f'scenario manifest must contain exactly {args.expected_pairs} unique keys')
