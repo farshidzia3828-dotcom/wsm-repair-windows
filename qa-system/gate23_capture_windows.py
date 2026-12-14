@@ -163,8 +163,19 @@ def main():
     if engine=='chromium':
      with page.expect_popup(timeout=30000) as event:activate()
     else:
-     with page.context.expect_page(timeout=30000) as event:activate()
-    target=event.value;window_targets[window_key]=target;normalize_page(target);target.on('console',lambda m:console(engine,m));target.on('response',lambda r:response_error(engine,r));target.on('pageerror',lambda e:console_logs[engine].append({'type':'pageerror','text':str(e)}));target.wait_for_load_state('domcontentloaded')
+     # A Tauri WebviewWindow is a native WebView2 target, not a browser popup.
+     # WebView2 can publish the target before Playwright emits context.on('page'),
+     # so poll the context target list after activation instead of requiring the
+     # popup/page event edge.
+     before=set(page.context.pages);activate();deadline=time.monotonic()+30;target=None
+     while time.monotonic()<deadline:
+      candidates=[p for p in page.context.pages if p is not page and not p.is_closed()]
+      fresh=[p for p in candidates if p not in before]
+      if fresh or candidates:target=(fresh or candidates)[-1];break
+      page.wait_for_timeout(100)
+     if target is None:raise RuntimeError(f"{engine} native window target did not appear for {s['app_id']}; pages={[p.url for p in page.context.pages]}")
+    if engine=='chromium':target=event.value
+    window_targets[window_key]=target;normalize_page(target);target.on('console',lambda m:console(engine,m));target.on('response',lambda r:response_error(engine,r));target.on('pageerror',lambda e:console_logs[engine].append({'type':'pageerror','text':str(e)}));target.wait_for_load_state('domcontentloaded')
    target.set_viewport_size({'width':s['width'],'height':s['height']});target.wait_for_timeout(500);normalize_page(target);reset_render_state(target)
   else:activate();page.wait_for_timeout(500);normalize_page(page);reset_render_state(page)
   # Do not inject an inline style: production CSP intentionally blocks it.
