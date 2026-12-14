@@ -169,15 +169,25 @@ def main():
      # popup/page event edge.
      before=set(page.context.pages);activate();deadline=time.monotonic()+30;target=None
      route_marker='club=pos' if s['app_id']=='pos' else 'club=attendance'
+     expected_label='wsm-pos-window' if s['app_id']=='pos' else 'wsm-attendance-window'
      while time.monotonic()<deadline:
       candidates=[p for p in page.context.pages if p is not page and not p.is_closed()]
       matching=[p for p in candidates if route_marker in p.url]
+      labelled=[]
+      for candidate in candidates:
+       try:
+        label=candidate.evaluate("""()=>window.__TAURI__?.webviewWindow?.getCurrentWebviewWindow?.().label||''""")
+        if label==expected_label:labelled.append(candidate)
+       except Exception:pass
       fresh=[p for p in candidates if p not in before]
-      if matching:target=matching[-1];break
+      if matching or labelled:target=(matching or labelled)[-1];break
       # Compatibility fallback for a future shared-environment Tauri fix where
       # windows are created dynamically rather than predeclared by QA config.
       if fresh:target=fresh[-1];break
       page.wait_for_timeout(100)
+     if target is not None and route_marker not in target.url:
+      packaged=urlsplit(page.url);route='pos' if s['app_id']=='pos' else 'attendance'
+      target.goto(f'{packaged.scheme}://{packaged.netloc}/index.html?desktop=1&desktopChild=1#/club?club={route}',wait_until='commit',timeout=15000)
      if target is None:
       try:
        native=page.evaluate("""async id=>{const api=window.__TAURI__&&window.__TAURI__.webviewWindow;let windows=[],error='',creation_probe=null;try{windows=api&&typeof api.getAllWebviewWindows==='function'?(await api.getAllWebviewWindows()).map(w=>({label:w.label})):[]}catch(e){error=String(e&&e.message||e)}if(api&&typeof api.WebviewWindow==='function'){const label=id==='pos'?'wsm-pos-window':'wsm-attendance-window',route=id==='pos'?'#/club?club=pos':'#/club?club=attendance',url=new URL('./index.html?desktop=1&desktopChild=1'+route,location.href).href;creation_probe=await new Promise(resolve=>{let settled=false;const finish=value=>{if(!settled){settled=true;resolve(value)}};try{const win=new api.WebviewWindow(label,{url,title:'QA diagnostic',width:800,height:600,resizable:true});win.once('tauri://created',()=>finish({event:'created',label,url}));win.once('tauri://error',event=>finish({event:'error',label,url,payload:event&&event.payload!==undefined?event.payload:event}));setTimeout(()=>finish({event:'timeout',label,url}),5000)}catch(e){finish({event:'exception',label,url,message:String(e&&e.message||e),stack:String(e&&e.stack||'')})}})}const toast=document.querySelector('#toast');const button=document.querySelector(`[data-app-id="${id}"]`);return{tauri_global:!!window.__TAURI__,internals:!!window.__TAURI_INTERNALS__,api_present:!!api,webview_window_constructor:!!(api&&typeof api.WebviewWindow==='function'),api_keys:api?Object.keys(api).sort():[],windows,error,creation_probe,toast:toast?toast.textContent:'',toast_error:!!(toast&&toast.classList.contains('is-error')),button_pressed:button?button.getAttribute('aria-pressed'):null}}""",s['app_id'])
