@@ -160,8 +160,18 @@ jobs:
           # WebView2 Runtime 150+ ignores WEBVIEW2_* debug switches for elevated hosts.
           # Tauri's additionalBrowserArgs sends the switch through the WebView2 API instead.
           $debugConfig = Join-Path $env:RUNNER_TEMP 'tauri-debug-cdp.json'
-          @{ app=@{ windows=@(@{ label='main'; title='WP Store Manager Desktop'; width=1440; height=900; minWidth=960; minHeight=640; resizable=$true; fullscreen=$false; additionalBrowserArgs='--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 --hide-scrollbars' }) } } |
-            ConvertTo-Json -Depth 8 | Set-Content $debugConfig -Encoding utf8
+          # WebView2 requires every webview sharing a profile/browser process to use
+          # identical environment options. JS-created WebviewWindow cannot inherit
+          # additionalBrowserArgs, so predeclare the two QA native windows with the
+          # same arguments. They start hidden and the production UI finds/shows them
+          # by their fixed labels. This remains debug-gate-only configuration.
+          $cdpArgs = '--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 --hide-scrollbars'
+          $debugWindows = @(
+            @{ label='main'; title='WP Store Manager Desktop'; url='desktop.html'; width=1440; height=900; minWidth=960; minHeight=640; resizable=$true; fullscreen=$false; additionalBrowserArgs=$cdpArgs },
+            @{ label='wsm-pos-window'; title='فروش حضوری (POS)'; url='index.html?desktop=1&desktopChild=1#/club?club=pos'; width=1200; height=800; minWidth=960; minHeight=640; resizable=$true; visible=$false; additionalBrowserArgs=$cdpArgs },
+            @{ label='wsm-attendance-window'; title='ورود و خروج'; url='index.html?desktop=1&desktopChild=1#/club?club=attendance'; width=1200; height=800; minWidth=960; minHeight=640; resizable=$true; visible=$false; additionalBrowserArgs=$cdpArgs }
+          )
+          @{ app=@{ windows=$debugWindows } } | ConvertTo-Json -Depth 8 | Set-Content $debugConfig -Encoding utf8
           npm run tauri build -- --debug --target x86_64-pc-windows-msvc --no-bundle --config $debugConfig
           if ($LASTEXITCODE -ne 0) { throw "Tauri debug build failed with exit code $LASTEXITCODE" }
           $exe = Get-Item src-tauri\target\x86_64-pc-windows-msvc\debug\wsm-desktop.exe -ErrorAction SilentlyContinue
