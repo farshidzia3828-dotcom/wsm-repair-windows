@@ -171,7 +171,12 @@ jobs:
             @{ label='wsm-pos-window'; title='فروش حضوری (POS)'; url='index.html?desktop=1&desktopChild=1#/club?club=pos'; width=1200; height=800; minWidth=960; minHeight=640; resizable=$true; visible=$false; additionalBrowserArgs=$cdpArgs },
             @{ label='wsm-attendance-window'; title='ورود و خروج'; url='index.html?desktop=1&desktopChild=1#/club?club=attendance'; width=1200; height=800; minWidth=960; minHeight=640; resizable=$true; visible=$false; additionalBrowserArgs=$cdpArgs }
           )
-          @{ app=@{ windows=$debugWindows } } | ConvertTo-Json -Depth 8 | Set-Content $debugConfig -Encoding utf8
+          # Tauri otherwise injects a style-src nonce into packaged pages. CSP then
+          # ignores the already-authored 'unsafe-inline' and blocks the app's runtime
+          # style attributes/elements. Exempt style-src only; script-src keeps all
+          # Tauri hash/nonce hardening. This is an R23 debug A/B, not a release waiver.
+          $debugSecurity = @{ dangerousDisableAssetCspModification=@('style-src') }
+          @{ app=@{ windows=$debugWindows; security=$debugSecurity } } | ConvertTo-Json -Depth 8 | Set-Content $debugConfig -Encoding utf8
           npm run tauri build -- --debug --target x86_64-pc-windows-msvc --no-bundle --config $debugConfig
           if ($LASTEXITCODE -ne 0) { throw "Tauri debug build failed with exit code $LASTEXITCODE" }
           $exe = Get-Item src-tauri\target\x86_64-pc-windows-msvc\debug\wsm-desktop.exe -ErrorAction SilentlyContinue
@@ -232,6 +237,36 @@ jobs:
           Get-Process wsm-desktop -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           $exe = Get-Item "$env:BUILD_ROOT\src-tauri\target\x86_64-pc-windows-msvc\debug\wsm-desktop.exe" -ErrorAction Stop
           $canonical = Get-Content "$env:EVIDENCE\gate23-scenarios.json" -Raw | ConvertFrom-Json
+
+          # R23 mandatory two-scenario A/B. Do not spend a full 125-scenario run
+          # unless the CSP style-src correction proves exact visual parity here.
+          $preflight = Join-Path $env:EVIDENCE 'r23-preflight'
+          Remove-Item $preflight -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $preflight | Out-Null
+          $preflightKeys = @('800x600/02-club-dashboard','800x600/03-pos')
+          $preflightScenarios = @($canonical.scenarios | Where-Object { $_.key -in $preflightKeys })
+          if ($preflightScenarios.Count -ne 2) { throw 'R23 preflight scenarios are missing from the canonical manifest' }
+          @{ scenarios=$preflightScenarios } | ConvertTo-Json -Depth 20 | Set-Content "$preflight\gate23-scenarios.json" -Encoding utf8
+          $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP 'webview2-profile-r23-preflight'
+          Remove-Item $env:WEBVIEW2_USER_DATA_FOLDER -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $env:WEBVIEW2_USER_DATA_FOLDER | Out-Null
+          $preflightProcess = Start-Process $exe.FullName -PassThru
+          $preflightReady=$false
+          for ($attempt=0; $attempt -lt 60; $attempt++) {
+            try { Invoke-RestMethod http://127.0.0.1:9222/json/version -TimeoutSec 2 | Out-Null; $preflightReady=$true; break } catch { Start-Sleep -Milliseconds 500 }
+          }
+          if (-not $preflightReady) { Stop-Process $preflightProcess.Id -Force -ErrorAction SilentlyContinue; throw 'R23 preflight WebView2 CDP did not become ready' }
+          try {
+            python qa-system/gate23_capture_windows.py --project $env:BUILD_ROOT --evidence $preflight --webview-cdp http://127.0.0.1:9222 --chromium-executable $chromium
+            if ($LASTEXITCODE -ne 0) { throw "R23 two-scenario capture failed with exit code $LASTEXITCODE" }
+            python qa-system/gate2_compare_pairs.py --chromium "$preflight\gate-2-screenshots\chromium" --webview2 "$preflight\gate-2-screenshots\webview2" --scenario-manifest "$preflight\gate23-scenarios.json" --expected-pairs 2 --output "$preflight\gate-2-preflight.json"
+            if ($LASTEXITCODE -ne 0) { throw "R23 preflight failed: exact visual parity was not 2/2; full 125 run intentionally blocked" }
+          } finally {
+            Stop-Process $preflightProcess.Id -Force -ErrorAction SilentlyContinue
+            Get-Process wsm-desktop -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+          }
+
           $viewports = @('800x600','1024x768','1366x768','1920x1080','2560x1440')
           foreach ($viewport in $viewports) {
             $part = Join-Path $env:RUNNER_TEMP "gate23-$viewport"
@@ -258,7 +293,7 @@ jobs:
               Get-Process wsm-desktop -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
               Start-Sleep -Seconds 2
             }
-            foreach ($kind in @('gate-2-screenshots','gate-3-traces','gate23-diagnostics')) {
+            foreach ($kind in @('gate-2-screenshots','gate-3-traces','gate23-diagnostics','gate2-runtime-diagnostics')) {
               foreach ($engine in @('chromium','webview2')) {
                 $source = Join-Path $part "$kind\$engine"
                 $destination = Join-Path $env:EVIDENCE "$kind\$engine"
