@@ -6,6 +6,7 @@ import argparse,base64,hashlib,http.server,json,mimetypes,socketserver,struct,th
 from pathlib import Path
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
+from diagnostic_gate2 import capture_runtime_diagnostic
 class Server(socketserver.ThreadingMixIn,http.server.HTTPServer):daemon_threads=True
 def sha_text(s):return hashlib.sha256(s.encode()).hexdigest()
 def scrub_local(values):
@@ -206,6 +207,10 @@ def main():
   normalize_page(target);reset_render_state(target);target.wait_for_timeout(100)
   stability=target.evaluate("""async()=>{const snap=()=>{const r=document.body.getBoundingClientRect(),d=document.documentElement;return{body_width:Math.round(r.width*1000)/1000,body_height:Math.round(r.height*1000)/1000,scroll_width:d.scrollWidth,scroll_height:d.scrollHeight}};const a=snap();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));const b=snap();return{stable:JSON.stringify(a)===JSON.stringify(b),pending_images:[...document.images].filter(i=>!i.complete).length,first:a,second:b}}""")
   key=s['key'];png=shot[engine]/(key+'.png');png.parent.mkdir(parents=True,exist_ok=True)
+  # R22 fail-closed diagnosis: record URL/state/geometry immediately before the
+  # pixels are captured. This is evidence only and does not alter app state.
+  runtime_diag=capture_runtime_diagnostic(engine,target,key,a.evidence/'gate2-runtime-diagnostics')
+  if runtime_diag['readyState']!='complete':raise RuntimeError(f"R22 diagnostic: document not complete for {engine} {key}: {runtime_diag}")
   # Two immediate captures are the fail-closed stability proof. Avoid repeated
   # raw-CDP captures, which can backlog the compositor during long suites.
   first=target.screenshot(type='png',timeout=30000,caret='hide');second=target.screenshot(type='png',timeout=30000,caret='hide');capture_hashes=[hashlib.sha256(first).hexdigest(),hashlib.sha256(second).hexdigest()];png.write_bytes(second);stability['repeat_screenshot_identical']=first==second
