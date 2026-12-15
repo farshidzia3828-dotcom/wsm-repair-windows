@@ -214,7 +214,11 @@ def main():
   else:activate();page.wait_for_timeout(500);normalize_page(page);reset_render_state(page)
   # Do not inject an inline style. R24 proves the app has actually left its
   # skeleton/loading state in every frame before any pixel evidence is captured.
-  visual_readiness=wait_visual_ready(target)
+  try:
+   visual_readiness=wait_visual_ready(target)
+  except Exception as exc:
+   print(json.dumps({"readiness_failure":str(exc),"recent_api_requests":api_logs[engine][-15:],"recent_console":console_logs[engine][-15:]},ensure_ascii=False))
+   raise
   readiness=target.evaluate("""async()=>{let timedOut=false;const resources=(async()=>{if(document.fonts&&document.fonts.ready)await document.fonts.ready;await Promise.all([...document.images].map(i=>i.complete?null:new Promise(r=>{i.addEventListener('load',r,{once:true});i.addEventListener('error',r,{once:true})})))})();await Promise.race([resources,new Promise(r=>setTimeout(()=>{timedOut=true;r()},10000))]);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));let prior='',same=0,storageStable=false;for(let i=0;i<50;i++){const now=JSON.stringify(Object.fromEntries(Object.keys(localStorage).sort().map(k=>[k,localStorage.getItem(k)])));same=now===prior?same+1:0;prior=now;if(same>=2){storageStable=true;break}await new Promise(r=>setTimeout(r,100))}return{resource_wait_timed_out:timedOut,storage_stable:storageStable,motion_policy:'cdp-animation-playback-frozen'}}""")
   # Activation can replace/navigate the club iframe after the earlier pass.
   # Normalize the final frame documents, including the newly-created document.
