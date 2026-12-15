@@ -1168,11 +1168,19 @@ def readiness_probe_section(preflight: Path, limit: int = 6) -> list[str]:
             )
             if row.get("skeleton_context"):
                 for index, context in enumerate(row["skeleton_context"][:2], 1):
-                    chain = " > ".join(
-                        f"{step.get('tag')}{'#' + step.get('id') if step.get('id') else ''}"
-                        for step in (context or [])
-                    ) or "n/a"
+                    def _node_label(step):
+                        label = step.get("tag") or "?"
+                        if step.get("id"):
+                            label += "#" + str(step.get("id"))
+                        classes = step.get("cls")
+                        if isinstance(classes, str) and classes:
+                            label += "." + ".".join(classes.split()[:2])
+                        return label
+
+                    chain = " > ".join(_node_label(step) for step in (context or [])) or "n/a"
                     lines.append(f"- **Skeleton {index} ancestry:** `{chain}`")
+            if row.get("root_html"):
+                lines.append(f"- **Root markup (first 1200 chars):** `{str(row['root_html'])[:1200]}`")
             if row.get("skeleton_html"):
                 for index, html in enumerate(row["skeleton_html"][:2], 1):
                     lines.append(f"- **Skeleton {index} HTML:** `{html}`")
