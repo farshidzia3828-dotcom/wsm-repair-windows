@@ -279,6 +279,7 @@ jobs:
             ${{ env.EVIDENCE }}/R26-WINDOWS-DIAGNOSTIC-SUMMARY.md
             ${{ env.EVIDENCE }}/r23-preflight/gate-2-preflight.json
             ${{ env.EVIDENCE }}/r23-preflight/r26-offset-analysis.json
+            ${{ env.EVIDENCE }}/r23-preflight/capture.log
             ${{ env.EVIDENCE }}/r23-preflight/gate2-runtime-diagnostics/chromium/**/*.json
             ${{ env.EVIDENCE }}/r23-preflight/gate2-runtime-diagnostics/webview2/**/*.json
           if-no-files-found: warn
@@ -288,8 +289,6 @@ jobs:
         if: always() && github.event_name == 'pull_request'
         continue-on-error: true
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           $summaryPath = Join-Path $env:EVIDENCE 'R26-WINDOWS-DIAGNOSTIC-SUMMARY.md'
           if (-not (Test-Path $summaryPath)) {
@@ -297,19 +296,19 @@ jobs:
             exit 0
           }
           $prNumber = '${{ github.event.pull_request.number }}'
-          $marker = '<!-- r26-windows-preflight -->'
-          $bodyPath = Join-Path $env:RUNNER_TEMP 'r26-diagnostic-comment.md'
-          Set-Content $bodyPath -Value $marker -Encoding utf8
-          Get-Content $summaryPath -Raw | Add-Content $bodyPath -Encoding utf8
-          $commentId = gh api "repos/$env:GITHUB_REPOSITORY/issues/$prNumber/comments" --jq '.[] | select(.body | contains("<!-- r26-windows-preflight -->")) | .id' 2>$null | Select-Object -First 1
-          if ($commentId) {
-            $payload = @{ body = (Get-Content $bodyPath -Raw) } | ConvertTo-Json -Depth 5
-            $payloadPath = Join-Path $env:RUNNER_TEMP 'r26-diagnostic-comment.json'
-            Set-Content $payloadPath -Value $payload -Encoding utf8
-            gh api "repos/$env:GITHUB_REPOSITORY/issues/comments/$commentId" -X PATCH --input $payloadPath
-            Write-Host "Updated R26 diagnostic summary comment $commentId on PR #$prNumber."
+          $headers = @{
+            Authorization = "Bearer $env:GITHUB_TOKEN"
+            Accept = 'application/vnd.github+json'
+          }
+          $comments = Invoke-RestMethod -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/issues/$prNumber/comments?per_page=100" -Headers $headers -Method Get
+          $existing = @($comments | Where-Object { $_.body -like '*<!-- r26-windows-preflight -->*' } | Select-Object -First 1)
+          $body = "<!-- r26-windows-preflight -->`r`n" + (Get-Content $summaryPath -Raw)
+          $payload = $body | ConvertTo-Json -Depth 5
+          if ($existing.Count -gt 0) {
+            Invoke-RestMethod -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/issues/comments/$($existing.id)" -Headers $headers -Method Patch -Body $payload -ContentType 'application/json'
+            Write-Host "Updated R26 diagnostic summary comment $($existing.id) on PR #$prNumber."
           } else {
-            gh pr comment $prNumber --body-file $bodyPath
+            Invoke-RestMethod -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/issues/$prNumber/comments" -Headers $headers -Method Post -Body $payload -ContentType 'application/json'
             Write-Host "Posted R26 diagnostic summary to PR #$prNumber."
           }
 
