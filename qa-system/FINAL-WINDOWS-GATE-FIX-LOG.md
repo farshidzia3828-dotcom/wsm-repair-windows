@@ -934,3 +934,10 @@ Current workspace size remains approximately 83 MB, below the 100 MB limit.
     - `div.desktop.club-content-active` and `div#workspace` both report `height` 600/554 and 600/552; the two children sum to 600 in both engines, so this is a distribution difference of exactly 2 px, not a lost or doubled element.
     - Instrumentation extended with `margin-bottom`, `min-height`, `flex-grow/shrink/basis`, `grid-row/column` per child and `display`, `flex-direction`, `gap`, `grid-template-rows`, `align-content` on the shell root, so the next run names the allocation rule.
     - Also observed: `1366x768/01-site-dashboard` passed in `49554026488` (`1.0000`, `0.0000%`) and failed in `49558350608` (`0.9959`, `0.3546%`). The same commit produced both outcomes, so that pair is not deterministic yet; its remaining diff is small (mean error `0.2220`) and is deferred until the 2 px offset is resolved.
+
+205. **The club frame polls `/portal/buffet/pending` forever and keeps two skeleton rows**
+
+    - Run `49562692772` (`5fb5aa9`) again timed out at 60 s with the same iframe snapshot (2 skeletons, 0 text). The probe's `recent_api_requests` showed nine `GET portal/buffet/pending` calls, all `200`, all `background: true`, and no console errors or rejections.
+    - The QA router answers every endpoint except `me` with `{"success":true,"items":[],"data":[]}`. A polling loop that reads a nested field (for example `data.pending`) sees `undefined` rather than an empty list and can stay in its loading branch indefinitely.
+    - The 800x600 club pair passes with the identical router payload, so the endpoint is not universally wrong; the extra section it feeds is only mounted at the wider layout.
+    - Change (one variable): answer `portal/buffet/pending` with `{"success":true,"items":[],"data":{"pending":[],"total":0,"count":0}}`, keeping the empty list but adding the nested fields the panel can read. No other route, threshold, or fixture changes.

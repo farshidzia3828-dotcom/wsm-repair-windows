@@ -48,6 +48,7 @@ def main():
   if '/wp-json/wsm/v1/' in u:
    ep=u.split('/wp-json/wsm/v1/',1)[1].split('?',1)[0];payload={'success':True,'items':[],'data':[]}
    if ep=='me':payload={'user_id':1,'id':1,'display_name':'Parity QA','permissions':['manage_options'],'is_super_admin':True,'is_admin':True,'roles':['administrator'],'device_id':1}
+   if ep=='portal/buffet/pending':payload={'success':True,'items':[],'data':{'pending':[],'total':0,'count':0}}
    api_logs[engine].append({'method':r.request.method,'route':ep,'status':200,'background':ep in background_routes})
    return r.fulfill(status=200,content_type='application/json',body=json.dumps(payload))
   if engine=='webview2' and urlsplit(u).hostname in ('tauri.localhost','localhost','127.0.0.1'):return r.continue_()
