@@ -461,15 +461,22 @@ def collect_pairs(preflight: Path) -> list[PairView]:
             if isinstance(row, dict) and row.get("scenario") == key:
                 pv.offset = row
         rel = Path(key)
-        pv.chrom_runtime = load_json(preflight / "gate2-runtime-diagnostics" / "chromium" / rel.parent / (rel.name + ".json"))
-        pv.wv_runtime = load_json(preflight / "gate2-runtime-diagnostics" / "webview2" / rel.parent / (rel.name + ".json"))
-        pv.chrom_capture = load_json(preflight / "gate23-diagnostics" / "chromium" / rel.parent / (rel.name + ".json"))
-        pv.wv_capture = load_json(preflight / "gate23-diagnostics" / "webview2" / rel.parent / (rel.name + ".json"))
-        pv.chrom_png = preflight / "gate-2-screenshots" / "chromium" / rel.parent / (rel.name + ".png")
-        pv.wv_png = preflight / "gate-2-screenshots" / "webview2" / rel.parent / (rel.name + ".png")
-        pv.chrom_blank = bool(png_stats(pv.chrom_png).get("is_blank"))
-        pv.wv_blank = bool(png_stats(pv.wv_png).get("is_blank"))
-        pv.classification = classify_pair(pv)
+        try:
+            pv.chrom_runtime = load_json(preflight / "gate2-runtime-diagnostics" / "chromium" / rel.parent / (rel.name + ".json"))
+            pv.wv_runtime = load_json(preflight / "gate2-runtime-diagnostics" / "webview2" / rel.parent / (rel.name + ".json"))
+            pv.chrom_capture = load_json(preflight / "gate23-diagnostics" / "chromium" / rel.parent / (rel.name + ".json"))
+            pv.wv_capture = load_json(preflight / "gate23-diagnostics" / "webview2" / rel.parent / (rel.name + ".json"))
+            pv.chrom_png = preflight / "gate-2-screenshots" / "chromium" / rel.parent / (rel.name + ".png")
+            pv.wv_png = preflight / "gate-2-screenshots" / "webview2" / rel.parent / (rel.name + ".png")
+            pv.chrom_blank = bool(png_stats(pv.chrom_png).get("is_blank"))
+            pv.wv_blank = bool(png_stats(pv.wv_png).get("is_blank"))
+            pv.classification = classify_pair(pv)
+        except Exception as exc:
+            pv.classification = make_classification(
+                "UNCLASSIFIED — diagnostic reader error",
+                "low",
+                [f"{type(exc).__name__}: {exc}"],
+            )
         views.append(pv)
     return views
 
@@ -693,6 +700,47 @@ def pair_detail(pv: PairView) -> list[str]:
     return lines
 
 
+def safe_pair_detail(pv: "PairView") -> list[str]:
+    try:
+        return pair_detail(pv)
+    except Exception as exc:
+        return [
+            f"### `{pv.key}` — detail unavailable",
+            "",
+            f"- **Detail generation error:** `{type(exc).__name__}: {exc}`",
+            "",
+        ]
+
+
+def fallback_report(evidence_root: Path, preflight: Path, error_text: str) -> str:
+    return "\n".join(
+        [
+            "# R26 Windows Preflight Diagnostic Summary",
+            "",
+            f"- **Evidence root:** `{evidence_root}`",
+            f"- **Preflight directory:** `{preflight}`",
+            "- **Comparator result:** unavailable",
+            "- **Status:** diagnostic summary generator encountered an unexpected error",
+            "",
+            "## Generator error",
+            "",
+            "```text",
+            error_text.rstrip(),
+            "```",
+            "",
+            "## Evidence inventory",
+            "",
+            f"- Comparator report: `{preflight / 'gate-2-preflight.json'}`",
+            f"- Offset diagnostic: `{preflight / 'r26-offset-analysis.json'}`",
+            f"- Runtime diagnostics: `{preflight / 'gate2-runtime-diagnostics'}`",
+            f"- Capture diagnostics: `{preflight / 'gate23-diagnostics'}`",
+            "",
+            "No thresholds, screenshots, source68 files, or production configuration were changed.",
+            "",
+        ]
+    )
+
+
 def build_report(evidence_root: Path, preflight: Path, views: list[PairView]) -> str:
     comparator = load_json(preflight / "gate-2-preflight.json") or {}
     offset = load_json(preflight / "r26-offset-analysis.json") or {}
@@ -729,7 +777,7 @@ def build_report(evidence_root: Path, preflight: Path, views: list[PairView]) ->
     lines.append("## 3. Per-pair detail")
     lines.append("")
     for pv in views:
-        lines.extend(pair_detail(pv))
+        lines.extend(safe_pair_detail(pv))
 
     lines.append("## 4. Cross-pair observations")
     lines.append("")
@@ -762,7 +810,7 @@ def build_report(evidence_root: Path, preflight: Path, views: list[PairView]) ->
             f"- WebView2 capture-hash instability: {unstable}",
             f"- Screenshot dimension mismatches: {dimension_mismatch}",
             f"- Pairs with `offset_helps=true`: {sum(1 for pv in views if (pv.offset or {}).get('offset_helps'))}",
-            f"- Pairs with best offset (0,0): {sum(1 for pv in views if (pv.offset.get('best_offset') or {}).get('dx') == 0 and (pv.offset.get('best_offset') or {}).get('dy') == 0)}",
+            f"- Pairs with best offset (0,0): {sum(1 for pv in views if ((pv.offset or {}).get('best_offset') or {}).get('dx') == 0 and ((pv.offset or {}).get('best_offset') or {}).get('dy') == 0)}",
             "",
         ]
     )
@@ -818,13 +866,23 @@ def main() -> int:
     output = args.output or (evidence_root / SUMMARY_NAME)
     output.parent.mkdir(parents=True, exist_ok=True)
 
-    views = collect_pairs(preflight)
-    report = build_report(evidence_root, preflight, views)
+    try:
+        views = collect_pairs(preflight)
+        report = build_report(evidence_root, preflight, views)
+    except Exception:
+        import traceback
+
+        report = fallback_report(evidence_root, preflight, traceback.format_exc())
+        views = []
     output.write_text(report, encoding="utf-8")
 
     comparator = load_json(preflight / "gate-2-preflight.json") or {}
     passed = comparator.get("passed_pairs")
     failed = comparator.get("failed_pairs")
+    try:
+        counts = _classification_counts(views)
+    except Exception:
+        counts = {}
     print(
         json.dumps(
             {
@@ -832,7 +890,7 @@ def main() -> int:
                 "pairs": len(views),
                 "passed_pairs": passed,
                 "failed_pairs": failed,
-                "classification_counts": _classification_counts(views),
+                "classification_counts": counts,
             },
             ensure_ascii=False,
         )

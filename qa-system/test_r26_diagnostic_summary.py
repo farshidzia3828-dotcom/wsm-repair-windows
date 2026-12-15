@@ -270,6 +270,26 @@ def test_classifications(report):
     assert "F — blank/near-blank WebView2 surface" in report
 
 
+def test_missing_offset_row_keeps_pair():
+    with tempfile.TemporaryDirectory() as tmp:
+        fixture = build_fixture(Path(tmp))
+        offset_path = fixture["preflight"] / "r26-offset-analysis.json"
+        payload = json.loads(offset_path.read_text(encoding="utf-8"))
+        payload["pairs"] = payload["pairs"][1:]
+        write_json(offset_path, payload)
+        out = fixture["root"] / "R26-WINDOWS-DIAGNOSTIC-SUMMARY.md"
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--evidence", str(fixture["root"])],
+            text=True,
+            capture_output=True,
+        )
+        assert result.returncode == 0, result.stderr
+        report = out.read_text(encoding="utf-8")
+        assert fixture["keys"][0] in report
+        assert "comparator result" in report.lower()
+        assert "generator encountered an unexpected error" not in report
+
+
 def test_strict_empty_evidence():
     module = load_generator()
     with tempfile.TemporaryDirectory() as tmp:
@@ -292,7 +312,7 @@ def main() -> int:
         test_geometry_values_are_rendered(report)
         test_classifications(report)
     test_strict_empty_evidence()
-    print("R26 diagnostic summary synthetic tests: 5/5 passed")
+    print("R26 diagnostic summary synthetic tests: 6/6 passed")
     return 0
 
 

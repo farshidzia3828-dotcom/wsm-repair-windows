@@ -247,6 +247,9 @@ jobs:
         run: |
           $summaryPath = Join-Path $env:EVIDENCE 'R26-WINDOWS-DIAGNOSTIC-SUMMARY.md'
           python "$env:GITHUB_WORKSPACE\qa-system\publish_r26_diagnostic_summary.py" --evidence "$env:EVIDENCE" --output "$summaryPath"
+          if (-not (Test-Path $summaryPath)) {
+            Set-Content $summaryPath -Value "# R26 Windows Preflight Diagnostic Summary`n`n- **Status:** the summary generator did not produce a report; see the workflow log for generator output.`n- **Evidence root:** `$env:EVIDENCE`" -Encoding utf8
+          }
           if (Test-Path $summaryPath) {
             $summaryText = Get-Content $summaryPath -Raw
             $summaryText | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
@@ -283,14 +286,18 @@ jobs:
               return;
             }
             const body = fs.readFileSync(summaryPath, 'utf8');
-            const issueNumber = context.issue.number;
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: issueNumber,
-              body: `<!-- r26-windows-preflight -->\n${body}`,
-            });
-            core.info(`Posted R26 diagnostic summary to PR #${issueNumber}.`);
+            const issueNumber = context.issue && context.issue.number ? context.issue.number : context.payload.pull_request.number;
+            try {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issueNumber,
+                body: `<!-- r26-windows-preflight -->\n${body}`,
+              });
+              core.info(`Posted R26 diagnostic summary to PR #${issueNumber}.`);
+            } catch (error) {
+              core.warning(`Could not post the R26 diagnostic summary to PR #${issueNumber}: ${error.message}`);
+            }
 
       - name: Verify source68 remained byte-identical
         if: always()
