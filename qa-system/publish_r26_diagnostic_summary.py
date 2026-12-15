@@ -787,12 +787,15 @@ def shell_insets_table(pv: "PairView") -> list[str]:
     for label, cv, wv in rows:
         delta = _metric_delta(cv, wv)
         lines.append(f"| {label} | {cv or 'n/a'} | {wv or 'n/a'} | {delta} |")
-    for engine_label, rules in (("Chromium", c.get("desktopRules") or []), ("WebView2", w.get("desktopRules") or [])):
-        if not rules:
+    for engine_label, payload in (("Chromium", c.get("desktopRules")), ("WebView2", w.get("desktopRules"))):
+        if not payload:
             continue
+        rules = payload.get("rules") or [] if isinstance(payload, dict) else payload
         lines.append(f"**{engine_label} rules mentioning grid-template-rows:**")
         for rule in rules:
             lines.append(f"- `{rule.get('selector')}` — `{rule.get('text')}` (sheet `{rule.get('href') or 'inline'}`)")
+        if isinstance(payload, dict):
+            lines.append(f"- Sheets inspected: `{payload.get('stylesheets')}`; adopted sheets: `{payload.get('adopted')}`")
         lines.append("")
     lines.append("| Child (Chromium / WebView2) | Rect C / W | Display C / W | Margin-top C / W | Margin-bottom C / W | Min-height C / W | Computed height C / W | Grid row C / W |")
     lines.append("|------------------------------|-------------|----------------|-------------------|---------------------|-------------------|-----------------------|-------------------|")
