@@ -297,6 +297,54 @@ def test_missing_offset_row_keeps_pair():
         assert "generator encountered an unexpected error" not in report
 
 
+def test_capture_log_tail_is_rendered_from_preflight_dir():
+    with tempfile.TemporaryDirectory() as tmp:
+        fixture = build_fixture(Path(tmp))
+        log_path = fixture["preflight"] / "capture.log"
+        log_path.write_text(
+            "\n".join(
+                [
+                    "gate23 capture: chromium baseline 800x600/02-club-dashboard",
+                    "webview2 launch failed: CDP endpoint did not become ready",
+                    "Traceback (most recent call last):",
+                    "RuntimeError: WebView2 CDP did not become ready",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        out = fixture["root"] / "R26-WINDOWS-DIAGNOSTIC-SUMMARY.md"
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--evidence", str(fixture["root"])],
+            text=True,
+            capture_output=True,
+        )
+        assert result.returncode == 0, result.stderr
+        report = out.read_text(encoding="utf-8")
+        assert "## 4b. Capture diagnostics log (tail)" in report
+        assert "WebView2 CDP did not become ready" in report
+        assert "chromium baseline 800x600/02-club-dashboard" in report
+
+
+def test_capture_log_in_evidence_root_is_not_mistaken_for_preflight_log():
+    with tempfile.TemporaryDirectory() as tmp:
+        fixture = build_fixture(Path(tmp))
+        (fixture["root"] / "capture.log").write_text(
+            "root-level log that must not render as a preflight capture log\n",
+            encoding="utf-8",
+        )
+        out = fixture["root"] / "R26-WINDOWS-DIAGNOSTIC-SUMMARY.md"
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--evidence", str(fixture["root"])],
+            text=True,
+            capture_output=True,
+        )
+        assert result.returncode == 0, result.stderr
+        report = out.read_text(encoding="utf-8")
+        assert "## 4b. Capture diagnostics log (tail)" not in report
+        assert "root-level log that must not render" not in report
+
+
 def test_strict_empty_evidence():
     module = load_generator()
     with tempfile.TemporaryDirectory() as tmp:
@@ -318,8 +366,12 @@ def main() -> int:
         test_metrics_are_rendered(report)
         test_geometry_values_are_rendered(report)
         test_classifications(report)
+    test_missing_native_size_is_not_a_mismatch()
+    test_missing_offset_row_keeps_pair()
+    test_capture_log_tail_is_rendered_from_preflight_dir()
+    test_capture_log_in_evidence_root_is_not_mistaken_for_preflight_log()
     test_strict_empty_evidence()
-    print("R26 diagnostic summary synthetic tests: 7/7 passed")
+    print("R26 diagnostic summary synthetic tests: 11/11 passed")
     return 0
 
 
