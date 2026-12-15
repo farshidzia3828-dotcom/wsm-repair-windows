@@ -948,3 +948,8 @@ Current workspace size remains approximately 83 MB, below the 100 MB limit.
     - `div.desktop.club-content-active` reports `display:grid` with `grid-template-rows: 46px 554px` in Chromium and `48px 552px` in WebView2; padding-top and border-top-width are `0px` in both, and the two rows sum to the identical 600 px shell height.
     - The rows are therefore explicit pixel allocations, not content-derived `auto` rows: the 2 px is not coming from a collapsed margin or a border. Either an inline style computed by app JavaScript or a stylesheet rule produces them.
     - Instrumentation extended with `desktop.inlineStyle` and the `.wsm-global-topbar` rect/offsetHeight, the header element whose height such a rule would most likely measure.
+
+207. **Buffet-pending payload shape was not the trigger; reverted**
+
+    - The nested-shape payload (`{"pending":[],"total":0,"count":0}`) produced the same iframe snapshot and the same nine polls in `49567339605`, so it was not reverted-for-safety alone but because the target did not improve.
+    - Reverted to the previous bare-array answer so the next round carries a single variable. The polling itself remains unexplained; the probe now records each skeleton's ancestor chain and the full `#root` markup to identify which section owns the two rows.

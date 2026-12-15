@@ -369,6 +369,13 @@ def test_readiness_probe_is_rendered_from_capture_log():
                         "unhandled_rejections": ["TypeError: cannot read properties of undefined"],
                         "window_errors": [],
                         "storage_keys": ["wsm_api", "wsm_token", "wsm_prefs"],
+                        "skeleton_html": ["<div class=\"skeleton h-20 w-full\"></div>"],
+                        "skeleton_context": [
+                            [
+                                {"tag": "div", "cls": "club-panel"},
+                                {"tag": "main", "cls": "mx-auto"},
+                            ]
+                        ],
                     }
                 ],
                 "recent_api_requests": [],
@@ -392,6 +399,9 @@ def test_readiness_probe_is_rendered_from_capture_log():
         assert "pending-3s" in report
         assert "TypeError: cannot read properties of undefined" in report
         assert "wsm_api" in report
+        assert "Skeleton 1 ancestry" in report
+        assert "club-panel" in report
+        assert "skeleton h-20 w-full" in report
 
 
 def test_capture_log_in_evidence_root_is_not_mistaken_for_preflight_log():

@@ -1151,6 +1151,16 @@ def readiness_probe_section(preflight: Path, limit: int = 6) -> list[str]:
             lines.append(
                 f"| `{row.get('url', '?')}` | {row.get('skeletons', '?')} | {row.get('local_db_ready', '?')} | {rejections} | {errors} | {keys} |"
             )
+            if row.get("skeleton_context"):
+                for index, context in enumerate(row["skeleton_context"][:2], 1):
+                    chain = " > ".join(
+                        f"{step.get('tag')}{'#' + step.get('id') if step.get('id') else ''}"
+                        for step in (context or [])
+                    ) or "n/a"
+                    lines.append(f"- **Skeleton {index} ancestry:** `{chain}`")
+            if row.get("skeleton_html"):
+                for index, html in enumerate(row["skeleton_html"][:2], 1):
+                    lines.append(f"- **Skeleton {index} HTML:** `{html}`")
         lines.append("")
     return lines
 
