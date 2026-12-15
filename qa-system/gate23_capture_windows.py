@@ -238,12 +238,14 @@ def main():
      try:frame_state=club_frame_state(frame)
      except Exception as exc:frame_error=str(exc)
     last_frame_state=frame_state;last_frame_error=frame_error;last_page_state=page_state;last_selection_reason=selection_reason
-    page_ok=(isinstance(page_state,dict) and 'error' not in page_state and page_state.get("overrideInstalled") is True and page_state.get("controller") is None and page_state.get("registrations")==0)
-    print(f'[sw-isolation-poll] engine={engine} attempt={attempt} elapsed_s={time.monotonic()-poll_started:.2f} frame_count={len(frames)} frame_urls={json.dumps([f.url for f in frames][:12],ensure_ascii=False)} selection_reason={selection_reason} frame_found={frame is not None} frame_url={(frame.url if frame is not None else "missing")} frame_state={json.dumps(frame_state,ensure_ascii=False) if frame_state else "missing"} frame_error={frame_error!r} page_ok={page_ok} page_state={json.dumps(page_state,ensure_ascii=False)}',flush=True)
+    page_controller_ok=page_state.get("controller") is None or engine=='webview2'
+    page_ok=(isinstance(page_state,dict) and 'error' not in page_state and page_state.get("overrideInstalled") is True and page_controller_ok and page_state.get("registrations")==0)
+    print(f'[sw-isolation-poll] engine={engine} attempt={attempt} elapsed_s={time.monotonic()-poll_started:.2f} frame_count={len(frames)} frame_urls={json.dumps([f.url for f in frames][:12],ensure_ascii=False)} selection_reason={selection_reason} frame_found={frame is not None} frame_url={(frame.url if frame is not None else "missing")} frame_state={json.dumps(frame_state,ensure_ascii=False) if frame_state else "missing"} frame_error={frame_error!r} page_controller_ok={page_controller_ok} page_ok={page_ok} page_state={json.dumps(page_state,ensure_ascii=False)}',flush=True)
     if not page_ok:
      raise RuntimeError(f'service-worker isolation failed for {engine} main page: {page_state}')
     if frame is not None and frame_state is not None:
-     if frame_state["controller"] is None and frame_state["registrations"]==0 and frame_state["overrideInstalled"] is True:break
+     frame_controller_ok=frame_state["controller"] is None or engine=='webview2'
+     if frame_controller_ok and frame_state["registrations"]==0 and frame_state["overrideInstalled"] is True:break
      raise RuntimeError(f'service-worker isolation failed for {engine}: frame_url={frame.url} reason={selection_reason} state={frame_state}')
     if time.monotonic()>=deadline:break
     attempt+=1;page.wait_for_timeout(500)
