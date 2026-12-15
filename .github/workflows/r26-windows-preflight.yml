@@ -297,16 +297,20 @@ jobs:
           }
           $prNumber = '${{ github.event.pull_request.number }}'
           $marker = '<!-- r26-windows-preflight -->'
-          $existing = gh api "repos/$env:GITHUB_REPOSITORY/issues/$prNumber/comments" --jq '.[].body' 2>$null | Select-String -SimpleMatch $marker -Quiet
-          if ($existing) {
-            Write-Host "R26 diagnostic summary comment already exists on PR #$prNumber."
-            exit 0
-          }
           $bodyPath = Join-Path $env:RUNNER_TEMP 'r26-diagnostic-comment.md'
           Set-Content $bodyPath -Value $marker -Encoding utf8
           Get-Content $summaryPath -Raw | Add-Content $bodyPath -Encoding utf8
-          gh pr comment $prNumber --body-file $bodyPath
-          Write-Host "Posted R26 diagnostic summary to PR #$prNumber."
+          $commentId = gh api "repos/$env:GITHUB_REPOSITORY/issues/$prNumber/comments" --jq '.[] | select(.body | contains("<!-- r26-windows-preflight -->")) | .id' 2>$null | Select-Object -First 1
+          if ($commentId) {
+            $payload = @{ body = (Get-Content $bodyPath -Raw) } | ConvertTo-Json -Depth 5
+            $payloadPath = Join-Path $env:RUNNER_TEMP 'r26-diagnostic-comment.json'
+            Set-Content $payloadPath -Value $payload -Encoding utf8
+            gh api "repos/$env:GITHUB_REPOSITORY/issues/comments/$commentId" -X PATCH --input $payloadPath
+            Write-Host "Updated R26 diagnostic summary comment $commentId on PR #$prNumber."
+          } else {
+            gh pr comment $prNumber --body-file $bodyPath
+            Write-Host "Posted R26 diagnostic summary to PR #$prNumber."
+          }
 
       - name: Verify source68 remained byte-identical
         if: always()
