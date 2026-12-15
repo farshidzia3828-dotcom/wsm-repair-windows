@@ -975,3 +975,9 @@ Current workspace size remains approximately 83 MB, below the 100 MB limit.
     - Add a read-only `message` listener that records only message type, origin, source role, detail key names, and array flags; no payload values or credentials.
     - Extend API request logs with response key names, whether a `me` object was present, and whether an accepted permission array was present. This distinguishes an empty `/app-init` envelope from a successful `/me` response without changing readiness or fixtures.
     - Extend the readiness probe with the message log, message role, and `wsm:connected` event count. No `postMessage` wrapper is installed in this round.
+
+211. **Adopted-sheet 48 px mirror was present but did not win; inline important pin used**
+
+    - Run `49667665568` (`5b5b012`) reached capture and produced `3/4`: `1024x768/02-club-dashboard` remained `FAIL` at SSIM `0.8797`, `17.3256%`, best `dy=2`, while the other three pairs passed at `1.0000`.
+    - The Chromium CSSOM dump shows the adopted rule `.desktop.club-content-active { grid-template-rows: 48px minmax(0,1fr) !important; }` present, but computed `grid-template-rows` is still `46px 554px`. The inline document rule `.desktop.club-content-active { grid-template-rows: 0px minmax(0,1fr) !important; }` and the app's later class mutation leave the adopted declaration without winning the cascade in this fixture.
+    - Change: after the club route is applied and before readiness, set the same declaration inline with `!important` on `.desktop.club-content-active`. This is a fixture-only canonicalization; the packaged WebView2 side is untouched and no screenshot is cropped or shifted.

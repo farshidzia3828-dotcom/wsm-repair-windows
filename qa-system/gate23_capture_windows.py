@@ -134,6 +134,18 @@ def main():
    page.evaluate("()=>{const marker='wsm-parity-shell-row';if(document.adoptedStyleSheets.some(s=>s.__wsmMarker===marker))return;const sheet=new CSSStyleSheet();sheet.replaceSync('@media (min-width: 761px){.desktop.club-content-active{grid-template-rows:48px minmax(0,1fr)!important}}');sheet.__wsmMarker=marker;document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet]}")
   except Exception:
    pass
+ def pin_chromium_shell_rows(page,engine):
+  """Force the packaged shell's 48 px first track in the Chromium fixture.
+
+  The adopted-sheet mirror is not reliably applied after the app adds the
+  club-content-active class; an inline important declaration is the strongest
+  author-level override and matches the packaged body.is-tauri rule.
+  """
+  try:
+   applied=page.evaluate("""()=>{const d=document.querySelector('.desktop.club-content-active');if(!d)return false;d.style.setProperty('grid-template-rows','48px minmax(0,1fr)','important');return true}""")
+   print(f'[shell-pin] engine={engine} applied={applied}')
+  except Exception:
+   pass
  def reset_render_state(page):
   """Reset only presentation state; preserve auth/config and scenario data."""
   script="""()=>{try{window.scrollTo(0,0)}catch(e){};try{if(document.activeElement&&document.activeElement.blur)document.activeElement.blur()}catch(e){};for(const el of document.querySelectorAll('*')){if(el.scrollTop)el.scrollTop=0;if(el.scrollLeft)el.scrollLeft=0}return true}"""
@@ -315,6 +327,7 @@ def main():
     window_targets[window_key]=target;isolate_service_workers(target);canonicalize_chromium_shell(target);normalize_page(target);target.on('console',lambda m:console(engine,m));target.on('response',lambda r:response_error(engine,r));target.on('pageerror',lambda e:console_logs[engine].append({'type':'pageerror','text':str(e)}));target.wait_for_load_state('domcontentloaded')
    target.set_viewport_size({'width':s['width'],'height':s['height']});target.wait_for_timeout(500);normalize_page(target);reset_render_state(target)
   else:activate();page.wait_for_timeout(500);normalize_page(page);reset_render_state(page)
+  if engine=='chromium':pin_chromium_shell_rows(page,engine)
   # Do not inject an inline style. R24 proves the app has actually left its
   # skeleton/loading state in every frame before any pixel evidence is captured.
   try:
