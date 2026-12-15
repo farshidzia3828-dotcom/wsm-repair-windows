@@ -345,6 +345,74 @@ def test_capture_log_in_evidence_root_is_not_mistaken_for_preflight_log():
         assert "root-level log that must not render" not in report
 
 
+def _rect(x, y, width, height):
+    return {"x": x, "y": y, "width": width, "height": height, "top": y, "right": x + width, "bottom": y + height, "left": x}
+
+
+def _runtime(body_height=768, topbar_height=58, sources=None):
+    return {
+        "innerWidth": 1024,
+        "innerHeight": 768,
+        "outerWidth": 1024,
+        "outerHeight": 768,
+        "devicePixelRatio": 1,
+        "visualViewport": {"w": 1024, "h": 768, "scale": 1},
+        "nativeLabel": None,
+        "nativeInner": (None, None),
+        "nativeOuter": (None, None),
+        "scaleFactor": None,
+        "client": (1024, 768),
+        "bodyRect": _rect(0, 0, 1024, body_height),
+        "rects": {
+            "topbar": _rect(0, 0, 1024, topbar_height),
+            "sidebar": _rect(808, 46, 216, 554),
+            "frameShell": _rect(0, 46, 808, 554),
+            "appFrame": _rect(0, 46, 808, 554),
+        },
+        "frameCount": 1,
+        "frameSources": sources or ["http://127.0.0.1:60837/index.html?desktop=1#/"],
+        "pathname": "/desktop.html",
+        "hash": "",
+    }
+
+
+def _capture():
+    return {"capture_attempts": 2, "capture_hashes": ["h1", "h1"], "png_dimensions": {"width": 1024, "height": 768}}
+
+
+def test_strong_offset_beats_a_body_rect_measurement_artifact():
+    module = load_generator()
+    pv = module.PairView("1024x768/02-club-dashboard")
+    pv.comparator = {"passed": False, "diff_percent": 17.3256, "mean_abs_channel_error": 3.2863}
+    pv.offset = {
+        "offset_helps": True,
+        "improvement_ratio": 0.0728,
+        "best_offset": {"dx": 0, "dy": 2, "mean_abs_channel_error": 0.2391},
+        "original": {"mean_abs_channel_error": 3.2863},
+    }
+    pv.chrom_runtime = _runtime(body_height=768)
+    pv.wv_runtime = _runtime(body_height=600)
+    pv.chrom_capture = _capture()
+    pv.wv_capture = _capture()
+    result = module.classify_pair(pv)
+    assert result["label"].startswith("A —"), result
+    assert "body layout rect" not in " ".join(result["evidence"])
+
+
+def test_origin_only_frame_source_is_not_iframe_geometry():
+    module = load_generator()
+    pv = module.PairView("1366x768/01-site-dashboard")
+    pv.comparator = {"passed": False, "diff_percent": 6.7158, "mean_abs_channel_error": 0.7884}
+    pv.offset = {"offset_helps": False, "improvement_ratio": 1.0, "best_offset": {"dx": 0, "dy": 0, "mean_abs_channel_error": 0.7884}}
+    pv.chrom_runtime = _runtime(body_height=768, topbar_height=70, sources=["http://127.0.0.1:60837/index.html?desktop=1#/"])
+    pv.wv_runtime = _runtime(body_height=768, topbar_height=48, sources=["http://tauri.localhost/index.html?desktop=1#/"])
+    pv.chrom_capture = _capture()
+    pv.wv_capture = _capture()
+    result = module.classify_pair(pv)
+    assert result["label"].startswith("B —"), result
+    assert "topbar rect differs" in " ".join(result["evidence"])
+
+
 def test_strict_empty_evidence():
     module = load_generator()
     with tempfile.TemporaryDirectory() as tmp:
@@ -368,10 +436,12 @@ def main() -> int:
         test_classifications(report)
     test_missing_native_size_is_not_a_mismatch()
     test_missing_offset_row_keeps_pair()
+    test_strong_offset_beats_a_body_rect_measurement_artifact()
+    test_origin_only_frame_source_is_not_iframe_geometry()
     test_capture_log_tail_is_rendered_from_preflight_dir()
     test_capture_log_in_evidence_root_is_not_mistaken_for_preflight_log()
     test_strict_empty_evidence()
-    print("R26 diagnostic summary synthetic tests: 11/11 passed")
+    print("R26 diagnostic summary synthetic tests: 13/13 passed")
     return 0
 
 

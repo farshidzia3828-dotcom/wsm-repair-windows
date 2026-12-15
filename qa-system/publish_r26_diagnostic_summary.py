@@ -17,6 +17,7 @@ import json
 import math
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 try:  # Pillow is already a declared gate dependency.
     from PIL import Image
@@ -205,6 +206,8 @@ def window_geometry_reasons(c: dict | None, w: dict | None) -> list[str]:
         reasons.append(f"document client size differs (Chromium {fmt_size(c.get('client'))} vs WebView2 {fmt_size(w.get('client'))})")
     if rect_mismatch(c.get("bodyRect"), w.get("bodyRect")):
         reasons.append(f"body layout rect differs (Chromium {fmt_rect(c.get('bodyRect'))} vs WebView2 {fmt_rect(w.get('bodyRect'))})")
+    if rect_mismatch(c.get("topbarRect"), w.get("topbarRect")):
+        reasons.append(f"topbar rect differs (Chromium {fmt_rect(c.get('topbarRect'))} vs WebView2 {fmt_rect(w.get('topbarRect'))})")
     return reasons
 
 
@@ -217,8 +220,10 @@ def frame_geometry_reasons(c: dict | None, w: dict | None, pv: "PairView") -> li
             reasons.append(f"{label} rect differs (Chromium {fmt_rect(c.get(key))} vs WebView2 {fmt_rect(w.get(key))})")
     if c.get("frameCount") is not None and w.get("frameCount") is not None and c.get("frameCount") != w.get("frameCount"):
         reasons.append(f"iframe count differs (Chromium {fmt(c.get('frameCount'), 0)} vs WebView2 {fmt(w.get('frameCount'), 0)})")
-    if c.get("frameSources") is not None and w.get("frameSources") is not None and c.get("frameSources") != w.get("frameSources"):
-        reasons.append("iframe source list differs")
+    c_sources = c.get("frameSources") or []
+    w_sources = w.get("frameSources") or []
+    if c_sources and w_sources and [frame_identity(x) for x in c_sources] != [frame_identity(x) for x in w_sources]:
+        reasons.append("iframe source path differs (Chromium " + ", ".join(frame_identity(x) for x in c_sources) + " vs WebView2 " + ", ".join(frame_identity(x) for x in w_sources) + ")")
     for engine, diag in (("Chromium", pv.chrom_capture), ("WebView2", pv.wv_capture)):
         frames = (diag or {}).get("frame_diagnostics") or []
         if isinstance(frames, list) and frames:
@@ -290,6 +295,31 @@ def global_diff(comparator: dict) -> tuple[bool, list[str]]:
     return False, reasons
 
 
+def frame_identity(source) -> str:
+    """Return the path/query/hash of a frame URL, ignoring its origin.
+
+    Chromium capture is served from the QA fixture loopback server while
+    WebView2 keeps the packaged Tauri origin, so an origin-only difference is an
+    expected consequence of the harness and carries no geometry signal.
+    """
+    try:
+        parsed = urlsplit(str(source))
+    except Exception:
+        return str(source)
+    return parsed.path + (("?" + parsed.query) if parsed.query else "") + (("#" + parsed.fragment) if parsed.fragment else "")
+
+
+def strong_offset(offset: dict) -> bool:
+    """True when a quantified translation explains most of the pixel difference."""
+    if not offset:
+        return False
+    if offset.get("offset_helps") is True:
+        return True
+    ratio = offset.get("improvement_ratio")
+    best = offset.get("best_offset") or {}
+    return bool(ratio is not None and ratio < 0.5 and (best.get("dx") or best.get("dy")))
+
+
 def make_classification(label: str, confidence: str, evidence: list[str], alternatives: list[str] | None = None) -> dict:
     return {"label": label, "confidence": confidence, "evidence": evidence, "alternatives": alternatives or []}
 
@@ -354,6 +384,19 @@ def classify_pair(pv: "PairView") -> dict:
             "medium",
             ["Screenshot dimensions differ while viewport and frame geometry match."],
             ["B — shell/client geometry", "C — iframe geometry"],
+        )
+
+    if strong_offset(offset):
+        best = offset.get("best_offset") or {}
+        return make_classification(
+            "A — global translation/offset",
+            "high",
+            [
+                f"Best non-zero offset dx={fmt(best.get('dx'), 0)}, dy={fmt(best.get('dy'), 0)}",
+                f"Aligned mean abs channel error {fmt(best.get('mean_abs_channel_error'), 4)} vs original {fmt((offset.get('original') or {}).get('mean_abs_channel_error'), 4)}",
+                f"Improvement ratio {fmt(offset.get('improvement_ratio'), 4)} (below the 0.50 offset_helps rule)",
+            ],
+            ["D — font/glyph rasterization", "F — compositor/surface capture"],
         )
 
     b_reasons = window_geometry_reasons(gc, gw)
