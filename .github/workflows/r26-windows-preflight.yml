@@ -213,6 +213,11 @@ jobs:
           $preflight = Join-Path $env:EVIDENCE 'r23-preflight'
           Remove-Item $preflight -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force $preflight | Out-Null
+          $captureLog = Join-Path $preflight 'capture.log'
+          Set-Content $captureLog -Value @(
+            '[preflight] stage=start',
+            '[preflight] debug executable: ' + $exe.FullName
+          ) -Encoding utf8
           $preflightKeys = @('800x600/02-club-dashboard','800x600/03-pos','1024x768/02-club-dashboard','1366x768/01-site-dashboard')
           $canonical = Get-Content "$env:EVIDENCE\gate23-scenarios.json" -Raw | ConvertFrom-Json
           $preflightScenarios = @($canonical.scenarios | Where-Object { $_.key -in $preflightKeys })
@@ -222,14 +227,20 @@ jobs:
           Remove-Item $env:WEBVIEW2_USER_DATA_FOLDER -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force $env:WEBVIEW2_USER_DATA_FOLDER | Out-Null
           $preflightProcess = Start-Process $exe.FullName -PassThru
+          Add-Content $captureLog -Value @(
+            '[preflight] stage=launched pid=' + $preflightProcess.Id,
+            '[preflight] user data folder=' + $env:WEBVIEW2_USER_DATA_FOLDER
+          ) -Encoding utf8
           $preflightReady=$false
           for ($attempt=0; $attempt -lt 60; $attempt++) {
             try { Invoke-RestMethod http://127.0.0.1:9222/json/version -TimeoutSec 2 | Out-Null; $preflightReady=$true; break } catch { Start-Sleep -Milliseconds 500 }
           }
           if (-not $preflightReady) { Stop-Process $preflightProcess.Id -Force -ErrorAction SilentlyContinue; throw 'R26 preflight WebView2 CDP did not become ready' }
+          Add-Content $captureLog -Value '[preflight] stage=cdp-ready endpoint=http://127.0.0.1:9222' -Encoding utf8
           try {
             $global:LASTEXITCODE = 0
-            python qa-system/gate23_capture_windows.py --project $env:BUILD_ROOT --evidence $preflight --webview-cdp http://127.0.0.1:9222 --chromium-executable $chromium 2>&1 | Tee-Object -FilePath "$preflight\capture.log"
+            Add-Content $captureLog -Value '[preflight] stage=capture-start scenarios=' + $preflightScenarios.Count -Encoding utf8
+            python qa-system/gate23_capture_windows.py --project $env:BUILD_ROOT --evidence $preflight --webview-cdp http://127.0.0.1:9222 --chromium-executable $chromium 2>&1 | Tee-Object -FilePath "$preflight\capture.log" -Append
             if ($LASTEXITCODE -ne 0) { throw "R26 four-scenario capture failed with exit code $LASTEXITCODE" }
             python qa-system/diagnostic_offset_r26.py --evidence $preflight
             if ($LASTEXITCODE -ne 0) { throw "R26 offset diagnostic failed with exit code $LASTEXITCODE" }
@@ -237,6 +248,7 @@ jobs:
             python qa-system/gate2_compare_pairs.py --chromium "$preflight\gate-2-screenshots\chromium" --webview2 "$preflight\gate-2-screenshots\webview2" --scenario-manifest "$preflight\gate23-scenarios.json" --expected-pairs 4 --output "$preflight\gate-2-preflight.json"
             if ($LASTEXITCODE -ne 0) { throw "R26 preflight failed: exact visual parity was not 4/4; full 125 run intentionally blocked" }
           } finally {
+            if ($captureLog) { Add-Content $captureLog -Value '[preflight] stage=finally' -Encoding utf8 }
             Stop-Process $preflightProcess.Id -Force -ErrorAction SilentlyContinue
             Get-Process wsm-desktop -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             Start-Sleep -Seconds 2
@@ -305,7 +317,7 @@ jobs:
           $comments = Invoke-RestMethod -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/issues/$prNumber/comments?per_page=100" -Headers $headers -Method Get
           $existing = @($comments | Where-Object { $_.body -like '*<!-- r26-windows-preflight -->*' } | Select-Object -First 1)
           $body = "<!-- r26-windows-preflight -->`r`n" + (Get-Content $summaryPath -Raw)
-          $payload = $body | ConvertTo-Json -Depth 5
+          $payload = @{ body = $body } | ConvertTo-Json -Depth 5
           if ($existing.Count -gt 0) {
             Invoke-RestMethod -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/issues/comments/$($existing.id)" -Headers $headers -Method Patch -Body $payload -ContentType 'application/json'
             Write-Host "Updated R26 diagnostic summary comment $($existing.id) on PR #$prNumber."
