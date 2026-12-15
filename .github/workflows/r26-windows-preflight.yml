@@ -246,9 +246,19 @@ jobs:
         shell: pwsh
         run: |
           $summaryPath = Join-Path $env:EVIDENCE 'R26-WINDOWS-DIAGNOSTIC-SUMMARY.md'
-          python "$env:GITHUB_WORKSPACE\qa-system\publish_r26_diagnostic_summary.py" --evidence "$env:EVIDENCE" --output "$summaryPath"
+          $generatorOutput = python "$env:GITHUB_WORKSPACE\qa-system\publish_r26_diagnostic_summary.py" --evidence "$env:EVIDENCE" --output "$summaryPath" 2>&1
           if (-not (Test-Path $summaryPath)) {
-            Set-Content $summaryPath -Value "# R26 Windows Preflight Diagnostic Summary`n`n- **Status:** the summary generator did not produce a report; see the workflow log for generator output.`n- **Evidence root:** `$env:EVIDENCE`" -Encoding utf8
+            $fallbackLines = @(
+              '# R26 Windows Preflight Diagnostic Summary',
+              '',
+              '- **Status:** the summary generator did not produce a report.',
+              '- **Generator output:**',
+              '',
+              '```text'
+            )
+            $fallbackLines += @($generatorOutput | ForEach-Object { [string]$_ })
+            $fallbackLines += @('```', '', '- **Evidence root:** `' + $env:EVIDENCE + '`', '')
+            Set-Content $summaryPath -Value $fallbackLines -Encoding utf8
           }
           if (Test-Path $summaryPath) {
             $summaryText = Get-Content $summaryPath -Raw
@@ -276,28 +286,27 @@ jobs:
       - name: Comment R26 diagnostic summary on the pull request
         if: always() && github.event_name == 'pull_request'
         continue-on-error: true
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
-        with:
-          script: |
-            const fs = require('fs');
-            const summaryPath = `${process.env.GITHUB_WORKSPACE}/parity-evidence/R26-WINDOWS-DIAGNOSTIC-SUMMARY.md`;
-            if (!fs.existsSync(summaryPath)) {
-              core.info('No R26 diagnostic summary file to comment.');
-              return;
-            }
-            const body = fs.readFileSync(summaryPath, 'utf8');
-            const issueNumber = context.issue && context.issue.number ? context.issue.number : context.payload.pull_request.number;
-            try {
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issueNumber,
-                body: `<!-- r26-windows-preflight -->\n${body}`,
-              });
-              core.info(`Posted R26 diagnostic summary to PR #${issueNumber}.`);
-            } catch (error) {
-              core.warning(`Could not post the R26 diagnostic summary to PR #${issueNumber}: ${error.message}`);
-            }
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $summaryPath = Join-Path $env:EVIDENCE 'R26-WINDOWS-DIAGNOSTIC-SUMMARY.md'
+          if (-not (Test-Path $summaryPath)) {
+            Write-Host 'No R26 diagnostic summary file to comment.'
+            exit 0
+          }
+          $prNumber = '${{ github.event.pull_request.number }}'
+          $marker = '<!-- r26-windows-preflight -->'
+          $existing = gh api "repos/$env:GITHUB_REPOSITORY/issues/$prNumber/comments" --jq '.[].body' 2>$null | Select-String -SimpleMatch $marker -Quiet
+          if ($existing) {
+            Write-Host "R26 diagnostic summary comment already exists on PR #$prNumber."
+            exit 0
+          }
+          $bodyPath = Join-Path $env:RUNNER_TEMP 'r26-diagnostic-comment.md'
+          Set-Content $bodyPath -Value $marker -Encoding utf8
+          Get-Content $summaryPath -Raw | Add-Content $bodyPath -Encoding utf8
+          gh pr comment $prNumber --body-file $bodyPath
+          Write-Host "Posted R26 diagnostic summary to PR #$prNumber."
 
       - name: Verify source68 remained byte-identical
         if: always()

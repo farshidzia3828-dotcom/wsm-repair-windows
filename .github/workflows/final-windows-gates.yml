@@ -327,9 +327,19 @@ jobs:
         shell: pwsh
         run: |
           $summaryPath = Join-Path $env:EVIDENCE 'R26-WINDOWS-DIAGNOSTIC-SUMMARY.md'
-          python "$env:GITHUB_WORKSPACE\qa-system\publish_r26_diagnostic_summary.py" --evidence "$env:EVIDENCE" --output "$summaryPath"
+          $generatorOutput = python "$env:GITHUB_WORKSPACE\qa-system\publish_r26_diagnostic_summary.py" --evidence "$env:EVIDENCE" --output "$summaryPath" 2>&1
           if (-not (Test-Path $summaryPath)) {
-            Set-Content $summaryPath -Value "# R26 Windows Preflight Diagnostic Summary`n`n- **Status:** the summary generator did not produce a report; see the workflow log for generator output.`n- **Evidence root:** `$env:EVIDENCE`" -Encoding utf8
+            $fallbackLines = @(
+              '# R26 Windows Preflight Diagnostic Summary',
+              '',
+              '- **Status:** the summary generator did not produce a report.',
+              '- **Generator output:**',
+              '',
+              '```text'
+            )
+            $fallbackLines += @($generatorOutput | ForEach-Object { [string]$_ })
+            $fallbackLines += @('```', '', '- **Evidence root:** `' + $env:EVIDENCE + '`', '')
+            Set-Content $summaryPath -Value $fallbackLines -Encoding utf8
           }
           if (Test-Path $summaryPath) {
             $summaryText = Get-Content $summaryPath -Raw
