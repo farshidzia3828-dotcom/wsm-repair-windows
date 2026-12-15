@@ -35,7 +35,7 @@ def main():
  server=Server(('127.0.0.1',0),Handler);threading.Thread(target=server.serve_forever,daemon=True).start();origin=f'http://127.0.0.1:{server.server_port}'
  shot={e:a.evidence/'gate-2-screenshots'/e for e in ('chromium','webview2')};trace={e:a.evidence/'gate-3-traces'/e for e in ('chromium','webview2')};diagnostics={e:a.evidence/'gate23-diagnostics'/e for e in ('chromium','webview2')}
  for p in [*shot.values(),*trace.values(),*diagnostics.values()]:p.mkdir(parents=True,exist_ok=True)
- init="""(()=>{const fixed=1760000000000,NativeDate=Date;class FixedDate extends NativeDate{constructor(...a){super(...(a.length?a:[fixed]))}static now(){return fixed}};Object.defineProperty(window,'Date',{value:FixedDate});let seed=123456789;Math.random=()=>((seed=(1103515245*seed+12345)%2147483648)/2147483648);localStorage.setItem('wsm_api','https://rointansupplement.ir/wp-json/wsm/v1/');localStorage.setItem('wsm_token','capture-token');localStorage.setItem('wsm_refresh','capture-refresh');localStorage.setItem('wsm_sign_key','capture-sign');localStorage.setItem('wsm_device_id','1');localStorage.setItem('wsm_role','administrator');localStorage.removeItem('wsm_pending_login')})()"""
+ init="""(()=>{const fixed=1760000000000,NativeDate=Date;class FixedDate extends NativeDate{constructor(...a){super(...(a.length?a:[fixed]))}static now(){return fixed}};Object.defineProperty(window,'Date',{value:FixedDate});let seed=123456789;Math.random=()=>((seed=(1103515245*seed+12345)%2147483648)/2147483648);localStorage.setItem('wsm_api','https://rointansupplement.ir/wp-json/wsm/v1/');localStorage.setItem('wsm_token','capture-token');localStorage.setItem('wsm_refresh','capture-refresh');localStorage.setItem('wsm_sign_key','capture-sign');localStorage.setItem('wsm_device_id','1');localStorage.setItem('wsm_role','administrator');localStorage.removeItem('wsm_pending_login');window.__wsmUnhandledRejections=[];window.addEventListener('unhandledrejection',event=>{try{window.__wsmUnhandledRejections.push(String(event&&event.reason&&event.reason.message||event&&event.reason||'unhandled'))}catch(e){}});window.__wsmErrors=[];window.addEventListener('error',event=>{try{window.__wsmErrors.push(String(event.message||'error'))}catch(e){}})})()"""
  api_logs={'chromium':[],'webview2':[]};console_logs={'chromium':[],'webview2':[]};window_targets={};canonical_urls={};current_viewports={};session_cache={};background_routes={'me','portal/buffet/pending','club/portal-reviews/count','messages/inbox'}
  def cdp_session(page):
   session=session_cache.get(page)
@@ -48,7 +48,7 @@ def main():
   if '/wp-json/wsm/v1/' in u:
    ep=u.split('/wp-json/wsm/v1/',1)[1].split('?',1)[0];payload={'success':True,'items':[],'data':[]}
    if ep=='me':payload={'user_id':1,'id':1,'display_name':'Parity QA','permissions':['manage_options'],'is_super_admin':True,'is_admin':True,'roles':['administrator'],'device_id':1}
-   if ep not in background_routes:api_logs[engine].append({'method':r.request.method,'route':ep,'status':200})
+   api_logs[engine].append({'method':r.request.method,'route':ep,'status':200,'background':ep in background_routes})
    return r.fulfill(status=200,content_type='application/json',body=json.dumps(payload))
   if engine=='webview2' and urlsplit(u).hostname in ('tauri.localhost','localhost','127.0.0.1'):return r.continue_()
   return r.abort('internetdisconnected')
@@ -217,7 +217,14 @@ def main():
   try:
    visual_readiness=wait_visual_ready(target)
   except Exception as exc:
-   print(json.dumps({"readiness_failure":str(exc),"recent_api_requests":api_logs[engine][-15:],"recent_console":console_logs[engine][-15:]},ensure_ascii=False))
+   # Diagnostic-only frame probe. It never mutates the app; it reports what a
+   # stuck frame is waiting on (local DB promise, API calls, skeleton markup).
+   probe=[]
+   for frame in page.frames:
+    try:
+     probe.append(frame.evaluate("""async()=>{const root=document.querySelector('#root');const skels=[...document.querySelectorAll('.skeleton,[data-skeleton]')];let localDbReady='no-db';try{if(window.WSM_LocalDBReady)localDbReady=await Promise.race([window.WSM_LocalDBReady.then(()=> 'resolved',()=> 'rejected'),new Promise(r=>setTimeout(()=>r('pending-3s'),3000))])}catch(e){localDbReady='error:'+String(e&&e.message||e)}return{url:location.pathname+location.hash,skeletons:skels.length,skeleton_html:skels.slice(0,2).map(x=>x.outerHTML.slice(0,180)),root_html:root?root.innerHTML.slice(0,400):null,body_text:(document.body?document.body.innerText:'').slice(0,200),has_tauri:!!window.__TAURI__,local_db:!!window.WSM_LocalDB,local_db_ready:localDbReady,storage_keys:[...Array(Math.min(20,localStorage.length))].map((_,i)=>localStorage.key(i)),unhandled_rejections:window.__wsmUnhandledRejections||[],window_errors:window.__wsmErrors||[]}""",timeout=5000))
+    except Exception as exc:probe.append({'error':type(exc).__name__+': '+str(exc)})
+   print(json.dumps({"readiness_failure":str(exc),"frame_probe":probe,"recent_api_requests":api_logs[engine][-15:],"recent_console":console_logs[engine][-15:]},ensure_ascii=False))
    raise
   readiness=target.evaluate("""async()=>{let timedOut=false;const resources=(async()=>{if(document.fonts&&document.fonts.ready)await document.fonts.ready;await Promise.all([...document.images].map(i=>i.complete?null:new Promise(r=>{i.addEventListener('load',r,{once:true});i.addEventListener('error',r,{once:true})})))})();await Promise.race([resources,new Promise(r=>setTimeout(()=>{timedOut=true;r()},10000))]);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));let prior='',same=0,storageStable=false;for(let i=0;i<50;i++){const now=JSON.stringify(Object.fromEntries(Object.keys(localStorage).sort().map(k=>[k,localStorage.getItem(k)])));same=now===prior?same+1:0;prior=now;if(same>=2){storageStable=true;break}await new Promise(r=>setTimeout(r,100))}return{resource_wait_timed_out:timedOut,storage_stable:storageStable,motion_policy:'cdp-animation-playback-frozen'}}""")
   # Activation can replace/navigate the club iframe after the earlier pass.
