@@ -790,7 +790,7 @@ def shell_insets_table(pv: "PairView") -> list[str]:
     for engine_label, rules in (("Chromium", c.get("desktopRules") or []), ("WebView2", w.get("desktopRules") or [])):
         if not rules:
             continue
-        lines.append(f"**{engine_label} rules mentioning grid-template-rows and desktop:**")
+        lines.append(f"**{engine_label} rules mentioning grid-template-rows:**")
         for rule in rules:
             lines.append(f"- `{rule.get('selector')}` — `{rule.get('text')}` (sheet `{rule.get('href') or 'inline'}`)")
         lines.append("")
