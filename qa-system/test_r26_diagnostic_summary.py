@@ -489,6 +489,28 @@ def test_shell_evidence_is_rendered(report):
     assert "topbar" in report
 
 
+def test_shell_section_renders_chain_when_metrics_match():
+    module = load_generator()
+    rect = lambda y: {"x": 0, "y": y, "width": 808, "height": 554, "top": y, "right": 808, "bottom": y + 554, "left": 0}
+    step = lambda y, path: {
+        "depth": 0,
+        "path": path,
+        "rect": rect(y),
+        "computed": {"position": "relative", "top": "auto", "margin-top": "0px"},
+    }
+    same_shell = {
+        "topbarExists": True,
+        "topbarRect": rect(0),
+        "ancestors": [{"depth": 0, "path": "header.topbar", "rect": rect(0), "computed": {"height": "58px"}}],
+    }
+    pv = module.PairView("1024x768/02-club-dashboard")
+    pv.chrom_runtime = {"shell": dict(same_shell, positionChains={".frame-shell": [step(46, "div.frame-shell")]})}
+    pv.wv_runtime = {"shell": dict(same_shell, positionChains={".frame-shell": [step(48, "div.frame-shell")]})}
+    lines = module.shell_pair_section(pv)
+    assert any("div.frame-shell" in line for line in lines)
+    assert any("y -2.0" in line for line in lines)
+
+
 def test_first_differing_ancestor_detects_offset_shift():
     module = load_generator()
     rect = lambda y: {"x": 0, "y": y, "width": 800, "height": 52, "top": y, "right": 800, "bottom": y + 52, "left": 0}

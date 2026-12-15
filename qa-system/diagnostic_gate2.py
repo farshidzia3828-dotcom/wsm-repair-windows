@@ -48,7 +48,7 @@ DIAGNOSTIC_JS="""async()=>{
  const fonts=[];
  try{for(const face of document.fonts){fonts.push({family:face.family,style:face.style,weight:face.weight,status:face.status});}}catch(e){}
  const POSITION_PROPS=['position','top','left','right','bottom','margin-top','margin-bottom','margin-left','margin-right','padding-top','padding-bottom','padding-left','padding-right','transform','display','flex-direction','flex-wrap','align-items','justify-content','grid-template-columns','contain','isolation','overflow-x','overflow-y','height','min-height','max-height','width'];
- const chainFor=(sel)=>{const start=document.querySelector(sel);if(!start)return null;const steps=[];let el=start,depth=0;while(el&&depth<12){const parent=el.offsetParent;steps.push({depth:depth,tag:el.tagName.toLowerCase(),id:el.id||null,cls:(typeof el.className==='string')?el.className:null,rect:box(el),offsetTop:el.offsetTop,offsetParent:parent?simplePath(parent):null,computed:pick(el,POSITION_PROPS)});el=el.parentElement;depth++;}return steps;};
+ const chainFor=(sel)=>{const start=document.querySelector(sel);if(!start)return null;const steps=[];let el=start,depth=0;while(el&&depth<12){const parent=el.offsetParent;steps.push({depth:depth,path:simplePath(el),tag:el.tagName.toLowerCase(),id:el.id||null,cls:(typeof el.className==='string')?el.className:null,rect:box(el),offsetTop:el.offsetTop,offsetParent:parent?simplePath(parent):null,computed:pick(el,POSITION_PROPS)});el=el.parentElement;depth++;}return steps;};
  const positionChains={};
  for(const sel of ['.sidebar','.frame-shell','#app-frame','.main-panel']){positionChains[sel]=chainFor(sel);}
  const html=document.documentElement;

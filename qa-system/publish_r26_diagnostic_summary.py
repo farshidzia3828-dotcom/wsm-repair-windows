@@ -753,6 +753,24 @@ def media_query_table(pv: "PairView") -> list[str]:
     return lines
 
 
+def position_chain_differs(pv: "PairView", tolerance: float = 0.5) -> bool:
+    c_chains = shell_of(pv.chrom_runtime).get("positionChains") or {}
+    w_chains = shell_of(pv.wv_runtime).get("positionChains") or {}
+    for selector in (".frame-shell", "#app-frame", ".sidebar", ".main-panel"):
+        c_steps = c_chains.get(selector) or []
+        w_steps = w_chains.get(selector) or []
+        for index in range(min(len(c_steps), len(w_steps))):
+            c_rect = c_steps[index].get("rect") or {}
+            w_rect = w_steps[index].get("rect") or {}
+            if rect_mismatch(c_rect, w_rect, tolerance) is True:
+                return True
+            c_top = (c_steps[index].get("computed") or {}).get("top")
+            w_top = (w_steps[index].get("computed") or {}).get("top")
+            if c_top and w_top and c_top != w_top:
+                return True
+    return False
+
+
 def position_chain_table(pv: "PairView", limit: int = 8) -> list[str]:
     """Render the content-container position chain that explains the 2 px offset."""
     c_shell = shell_of(pv.chrom_runtime)
@@ -808,7 +826,7 @@ def shell_pair_section(pv: "PairView") -> list[str]:
         return lines
     first = first_differing_ancestor(c_shell, w_shell)
     metric_diffs = [row for row in shell_metric_rows(pv) if _metric_delta(row[1], row[2]) not in ("same", "not recorded")]
-    if not first and not metric_diffs:
+    if not first and not metric_diffs and not position_chain_differs(pv):
         lines.append("- Shell metrics, ancestor chain, topbar rules, and media-query state match between Chromium and WebView2.")
         lines.append("")
         return lines
