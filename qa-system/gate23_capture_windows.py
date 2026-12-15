@@ -2,13 +2,28 @@
 """Capture canonical Gate 2 screenshots and Gate 3 traces from Chromium and a WebView2 CDP page.
 The WebView2 debug application must already be running on the supplied CDP endpoint.
 """
-import argparse,base64,hashlib,http.server,json,mimetypes,socketserver,struct,sys,threading,time
+import argparse,base64,hashlib,http.server,json,mimetypes,socketserver,struct,sys,threading,time,os,traceback
 from pathlib import Path
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 from diagnostic_gate2 import capture_runtime_diagnostic
 class Server(socketserver.ThreadingMixIn,http.server.HTTPServer):daemon_threads=True
 def sha_text(s):return hashlib.sha256(s.encode()).hexdigest()
+def page_sw_state(page):
+  return page.evaluate("""async()=>{const sw=navigator.serviceWorker;let registrations=null;try{registrations=sw&&typeof sw.getRegistrations==='function'?(await sw.getRegistrations()).length:null}catch(e){registrations='error:'+String(e)}return{controller:sw&&sw.controller?String(sw.controller.scriptURL||'active'):null,registrations,registerCalls:(window.__wsmSwRegister&&window.__wsmSwRegister.calls)||[],overrideInstalled:!!(window.__wsmSwRegister&&window.__wsmSwRegister.installed)}}""")
+
+def append_step_summary(text):
+  path=os.environ.get('GITHUB_STEP_SUMMARY')
+  if not path:return
+  try:
+   with open(path,'a',encoding='utf-8') as f:f.write(text+('\n' if not text.endswith('\n') else ''))
+  except Exception:pass
+
+def log_failure(engine,exc):
+  tb=traceback.format_exc()
+  print(f'[sw-isolation] engine={engine} FAILED\n{tb}',flush=True)
+  append_step_summary(f'### Service-worker isolation failure — {engine}\n\n```\n{tb}```\n')
+
 def scrub_local(values):
  for k in ('wsm_token','wsm_refresh','wsm_sign_key'):
   if k in values:values[k]='<redacted>'
@@ -197,12 +212,34 @@ def main():
    page.goto(canonical_urls[engine],wait_until='commit',timeout=30000);page.wait_for_timeout(1000)
   isolate_service_workers(page)
   canonicalize_chromium_shell(page);normalize_page(page);prepare(page)
-  desktop_controller=sw_controller(page);frame=club_frame(page);state=club_frame_state(frame) if frame is not None else None
-  print(f'[sw-isolation] engine={engine} desktop_controller={desktop_controller} frame_url={(frame.url if frame is not None else "missing")}')
-  if state is not None:
+  desktop_controller=sw_controller(page)
+  try:
+   poll_started=time.monotonic();deadline=poll_started+10.0;attempt=0;last_frame_state=None;last_frame_error=None;last_page_state=None
+   while True:
+    frames=list(page.frames)
+    try:frame=next((f for f in frames if 'index.html' in f.url and 'club' in f.url),None)
+    except Exception:frame=None
+    try:page_state=page_sw_state(page)
+    except Exception as exc:page_state={'error':str(exc)}
+    frame_state=None;frame_error=None
+    if frame is not None:
+     try:frame_state=club_frame_state(frame)
+     except Exception as exc:frame_error=str(exc)
+    last_frame_state=frame_state;last_frame_error=frame_error;last_page_state=page_state
+    print(f'[sw-isolation-poll] engine={engine} attempt={attempt} elapsed_s={time.monotonic()-poll_started:.2f} frame_count={len(frames)} frame_urls={json.dumps([f.url for f in frames][:12],ensure_ascii=False)} frame_found={frame is not None} frame_state={json.dumps(frame_state,ensure_ascii=False) if frame_state else "missing"} frame_error={frame_error!r} page_state={json.dumps(page_state,ensure_ascii=False)}',flush=True)
+    if frame is not None and frame_state is not None:
+     if frame_state["controller"] is None and frame_state["registrations"]==0 and frame_state["overrideInstalled"] is True:break
+     raise RuntimeError(f'service-worker isolation failed for {engine}: frame_url={frame.url} state={frame_state}')
+    if time.monotonic()>=deadline:break
+    attempt+=1;page.wait_for_timeout(500)
+   if last_frame_state is None:
+    raise RuntimeError(f'service-worker isolation failed for {engine}: target frame not attached within 10s; frame_error={last_frame_error!r}; last_page_state={last_page_state}')
+   frame=next((f for f in page.frames if 'index.html' in f.url and 'club' in f.url),None);state=last_frame_state
+   print(f'[sw-isolation] engine={engine} desktop_controller={desktop_controller} frame_url={(frame.url if frame is not None else "missing")}')
    print(f'[sw-isolation] engine={engine} override_installed={state["overrideInstalled"]} register_calls={state["registerCalls"]} controller={state["controller"]} registrations={state["registrations"]} connected_count={state["connectedCount"]} connected_keys={(state["connected"] or {}).get("keys")} skeletons={state["skeletons"]} buttons={state["buttons"]}')
-  if state is None or state["controller"] is not None or state["registrations"]!=0 or state["overrideInstalled"] is not True:
-   raise RuntimeError(f'service-worker isolation failed for {engine}: frame={("missing" if state is None else state)}')
+  except Exception as exc:
+   log_failure(engine,exc)
+   raise
   connected=state["connected"]
   app_init=('unknown' if connected is None else ('true' if state["skeletons"]==0 else 'false'))
   loaded=bool(connected and connected.get("hasArray"))
@@ -335,4 +372,11 @@ def main():
    cb.close();wb.close()
  finally:server.shutdown()
  count=len(manifest['scenarios']);print(json.dumps({'passed':True,'scenarios':count,'screenshots':count*2,'traces':count*2}));return 0
-if __name__=='__main__':raise SystemExit(main())
+if __name__=='__main__':
+ try:rc=main()
+ except BaseException as exc:
+  tb=traceback.format_exc()
+  print('[gate23] fatal exception\n'+tb,flush=True)
+  append_step_summary('### Gate23 capture failure\n\n```\n'+tb+'```\n')
+  raise
+ raise SystemExit(rc)
