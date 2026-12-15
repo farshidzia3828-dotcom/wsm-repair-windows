@@ -272,6 +272,14 @@ jobs:
             Start-Sleep -Seconds 2
           }
 
+          # Publish the preflight summary immediately when the preflight passes;
+          # the always() step below regenerates it if a later capture step fails.
+          $preflightSummary = Join-Path $env:EVIDENCE 'R26-WINDOWS-DIAGNOSTIC-SUMMARY.md'
+          python "$env:GITHUB_WORKSPACE\qa-system\publish_r26_diagnostic_summary.py" --evidence "$preflight" --output "$preflightSummary"
+          if (Test-Path $preflightSummary) {
+            Get-Content $preflightSummary -Raw | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }
+
           $viewports = @('800x600','1024x768','1366x768','1920x1080','2560x1440')
           foreach ($viewport in $viewports) {
             $part = Join-Path $env:RUNNER_TEMP "gate23-$viewport"
@@ -313,6 +321,35 @@ jobs:
           $screenshots=@(Get-ChildItem "$env:EVIDENCE\gate-2-screenshots" -Filter *.png -Recurse -File)
           $traces=@(Get-ChildItem "$env:EVIDENCE\gate-3-traces" -Filter *.json -Recurse -File)
           if ($screenshots.Count -ne 250 -or $traces.Count -ne 250) { throw "Merged Gate 2/3 evidence count is invalid: screenshots=$($screenshots.Count), traces=$($traces.Count)" }
+
+      - name: Publish R26 preflight diagnostic summary
+        if: always()
+        shell: pwsh
+        run: |
+          $summaryPath = Join-Path $env:EVIDENCE 'R26-WINDOWS-DIAGNOSTIC-SUMMARY.md'
+          python "$env:GITHUB_WORKSPACE\qa-system\publish_r26_diagnostic_summary.py" --evidence "$env:EVIDENCE" --output "$summaryPath"
+          if (Test-Path $summaryPath) {
+            $summaryText = Get-Content $summaryPath -Raw
+            $summaryText | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            Write-Host $summaryText
+            Get-Content $summaryPath -Raw
+          } else {
+            Write-Host 'R26 diagnostic summary was not produced.'
+          }
+
+      - name: Upload R26 diagnostic summary artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: r26-diagnostic-summary
+          path: |
+            ${{ env.EVIDENCE }}/R26-WINDOWS-DIAGNOSTIC-SUMMARY.md
+            ${{ env.EVIDENCE }}/r23-preflight/gate-2-preflight.json
+            ${{ env.EVIDENCE }}/r23-preflight/r26-offset-analysis.json
+            ${{ env.EVIDENCE }}/r23-preflight/gate2-runtime-diagnostics/chromium/**/*.json
+            ${{ env.EVIDENCE }}/r23-preflight/gate2-runtime-diagnostics/webview2/**/*.json
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Write Gate 2 blocked artifact when capture fails
         if: failure() && steps.gate23_capture.outcome == 'failure'
