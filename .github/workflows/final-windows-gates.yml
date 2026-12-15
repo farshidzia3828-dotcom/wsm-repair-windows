@@ -259,7 +259,8 @@ jobs:
           }
           if (-not $preflightReady) { Stop-Process $preflightProcess.Id -Force -ErrorAction SilentlyContinue; throw 'R26 preflight WebView2 CDP did not become ready' }
           try {
-            python qa-system/gate23_capture_windows.py --project $env:BUILD_ROOT --evidence $preflight --webview-cdp http://127.0.0.1:9222 --chromium-executable $chromium
+            $global:LASTEXITCODE = 0
+            python qa-system/gate23_capture_windows.py --project $env:BUILD_ROOT --evidence $preflight --webview-cdp http://127.0.0.1:9222 --chromium-executable $chromium 2>&1 | Tee-Object -FilePath "$env:EVIDENCE\capture.log"
             if ($LASTEXITCODE -ne 0) { throw "R26 four-scenario capture failed with exit code $LASTEXITCODE" }
             python qa-system/diagnostic_offset_r26.py --evidence $preflight
             if ($LASTEXITCODE -ne 0) { throw "R26 offset diagnostic failed with exit code $LASTEXITCODE" }

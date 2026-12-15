@@ -744,6 +744,17 @@ def fallback_report(evidence_root: Path, preflight: Path, error_text: str) -> st
     )
 
 
+def capture_log_tail(preflight: Path, limit: int = 120) -> list[str]:
+    path = preflight / "capture.log"
+    if not path.is_file():
+        return []
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    return lines[-limit:]
+
+
 def build_report(evidence_root: Path, preflight: Path, views: list[PairView]) -> str:
     comparator = load_json(preflight / "gate-2-preflight.json") or {}
     offset = load_json(preflight / "r26-offset-analysis.json") or {}
@@ -817,6 +828,15 @@ def build_report(evidence_root: Path, preflight: Path, views: list[PairView]) ->
             "",
         ]
     )
+
+    capture_log = capture_log_tail(preflight)
+    if capture_log:
+        lines.append("## 4b. Capture diagnostics log (tail)")
+        lines.append("")
+        lines.append("```text")
+        lines.extend(capture_log)
+        lines.append("```")
+        lines.append("")
 
     lines.append("## 5. Classification summary")
     lines.append("")
