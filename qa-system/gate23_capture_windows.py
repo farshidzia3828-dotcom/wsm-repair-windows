@@ -2,7 +2,7 @@
 """Capture canonical Gate 2 screenshots and Gate 3 traces from Chromium and a WebView2 CDP page.
 The WebView2 debug application must already be running on the supplied CDP endpoint.
 """
-import argparse,base64,hashlib,http.server,json,mimetypes,socketserver,struct,threading,time
+import argparse,base64,hashlib,http.server,json,mimetypes,socketserver,struct,sys,threading,time
 from pathlib import Path
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
@@ -216,15 +216,19 @@ def main():
   # skeleton/loading state in every frame before any pixel evidence is captured.
   try:
    visual_readiness=wait_visual_ready(target)
-  except Exception as exc:
+  except Exception as failure:
    # Diagnostic-only frame probe. It never mutates the app; it reports what a
    # stuck frame is waiting on (local DB promise, API calls, skeleton markup).
+   failure_text=str(failure)
    probe=[]
    for frame in page.frames:
     try:
      probe.append(frame.evaluate("""async()=>{const root=document.querySelector('#root');const skels=[...document.querySelectorAll('.skeleton,[data-skeleton]')];let localDbReady='no-db';try{if(window.WSM_LocalDBReady)localDbReady=await Promise.race([window.WSM_LocalDBReady.then(()=> 'resolved',()=> 'rejected'),new Promise(r=>setTimeout(()=>r('pending-3s'),3000))])}catch(e){localDbReady='error:'+String(e&&e.message||e)}return{url:location.pathname+location.hash,skeletons:skels.length,skeleton_html:skels.slice(0,2).map(x=>x.outerHTML.slice(0,180)),root_html:root?root.innerHTML.slice(0,400):null,body_text:(document.body?document.body.innerText:'').slice(0,200),has_tauri:!!window.__TAURI__,local_db:!!window.WSM_LocalDB,local_db_ready:localDbReady,storage_keys:[...Array(Math.min(20,localStorage.length))].map((_,i)=>localStorage.key(i)),unhandled_rejections:window.__wsmUnhandledRejections||[],window_errors:window.__wsmErrors||[]}""",timeout=5000))
-    except Exception as exc:probe.append({'error':type(exc).__name__+': '+str(exc)})
-   print(json.dumps({"readiness_failure":str(exc),"frame_probe":probe,"recent_api_requests":api_logs[engine][-15:],"recent_console":console_logs[engine][-15:]},ensure_ascii=False))
+    except Exception as frame_error:probe.append({'error':type(frame_error).__name__+': '+str(frame_error)})
+   try:
+    print(json.dumps({"readiness_failure":failure_text,"frame_probe":probe,"recent_api_requests":api_logs[engine][-15:],"recent_console":console_logs[engine][-15:]},ensure_ascii=False))
+   except Exception as probe_error:
+    print('readiness probe dump failed: '+str(probe_error),file=sys.stderr)
    raise
   readiness=target.evaluate("""async()=>{let timedOut=false;const resources=(async()=>{if(document.fonts&&document.fonts.ready)await document.fonts.ready;await Promise.all([...document.images].map(i=>i.complete?null:new Promise(r=>{i.addEventListener('load',r,{once:true});i.addEventListener('error',r,{once:true})})))})();await Promise.race([resources,new Promise(r=>setTimeout(()=>{timedOut=true;r()},10000))]);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));let prior='',same=0,storageStable=false;for(let i=0;i<50;i++){const now=JSON.stringify(Object.fromEntries(Object.keys(localStorage).sort().map(k=>[k,localStorage.getItem(k)])));same=now===prior?same+1:0;prior=now;if(same>=2){storageStable=true;break}await new Promise(r=>setTimeout(r,100))}return{resource_wait_timed_out:timedOut,storage_stable:storageStable,motion_policy:'cdp-animation-playback-frozen'}}""")
   # Activation can replace/navigate the club iframe after the earlier pass.
