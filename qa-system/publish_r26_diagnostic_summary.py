@@ -799,6 +799,8 @@ def shell_insets_table(pv: "PairView") -> list[str]:
         for rule in rules:
             lines.append(f"- `{rule.get('selector')}` — `{rule.get('text')}` (sheet `{rule.get('href') or 'inline'}`)")
         if isinstance(payload, dict):
+            for rule in payload.get("adoptedRules") or []:
+                lines.append(f"- **Adopted sheet:** `{rule.get('selector')}` — `{rule.get('text')}`")
             lines.append(f"- Sheets inspected: `{payload.get('stylesheets')}`; adopted sheets: `{payload.get('adopted')}`")
         lines.append("")
     lines.append("| Child (Chromium / WebView2) | Rect C / W | Display C / W | Margin-top C / W | Margin-bottom C / W | Min-height C / W | Computed height C / W | Grid row C / W |")
