@@ -239,7 +239,7 @@ jobs:
           Add-Content $captureLog -Value '[preflight] stage=cdp-ready endpoint=http://127.0.0.1:9222' -Encoding utf8
           try {
             $global:LASTEXITCODE = 0
-            Add-Content $captureLog -Value '[preflight] stage=capture-start scenarios=' + $preflightScenarios.Count -Encoding utf8
+            Add-Content $captureLog -Value ('[preflight] stage=capture-start scenarios=' + $preflightScenarios.Count) -Encoding utf8
             python qa-system/gate23_capture_windows.py --project $env:BUILD_ROOT --evidence $preflight --webview-cdp http://127.0.0.1:9222 --chromium-executable $chromium 2>&1 | Tee-Object -FilePath "$preflight\capture.log" -Append
             if ($LASTEXITCODE -ne 0) { throw "R26 four-scenario capture failed with exit code $LASTEXITCODE" }
             python qa-system/diagnostic_offset_r26.py --evidence $preflight
