@@ -1172,6 +1172,12 @@ def readiness_probe_section(preflight: Path, limit: int = 6) -> list[str]:
             lines.append(
                 f"| `{row.get('url', '?')}` | {row.get('skeletons', '?')} | {row.get('local_db_ready', '?')} | {rejections} | {errors} | {keys} |"
             )
+            if row.get("messages"):
+                rendered = ", ".join(
+                    f"{item.get('dir')}:{item.get('type')}[{','.join(item.get('keys') or [])}]"
+                    for item in row["messages"][-12:]
+                )
+                lines.append(f"- **Window messages:** `{rendered}`")
             if row.get("skeleton_context"):
                 for index, context in enumerate(row["skeleton_context"][:2], 1):
                     def _node_label(step):
