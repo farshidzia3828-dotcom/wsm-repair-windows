@@ -781,6 +781,10 @@ def shell_insets_table(pv: "PairView") -> list[str]:
         ("global topbar offsetHeight", c.get("globalTopbarHeight"), w.get("globalTopbarHeight")),
         ("topbar margin-bottom", c.get("topbarMarginBottom"), w.get("topbarMarginBottom")),
         ("topbar position", c.get("topbarPosition"), w.get("topbarPosition")),
+        ("media (max-width: 900px) matches", (c.get("mq") or {}).get("w900"), (w.get("mq") or {}).get("w900")),
+        ("media (max-width: 1024px) matches", (c.get("mq") or {}).get("w1024"), (w.get("mq") or {}).get("w1024")),
+        ("media (min-width: 761px) matches", (c.get("mq") or {}).get("min761"), (w.get("mq") or {}).get("min761")),
+        ("workspace grid columns", c.get("workspaceColumns"), w.get("workspaceColumns")),
     ]
     lines.append("| Property | Chromium | WebView2 |")
     lines.append("|----------|----------|----------|")
