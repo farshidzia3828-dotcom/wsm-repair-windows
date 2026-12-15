@@ -926,3 +926,11 @@ Current workspace size remains approximately 83 MB, below the 100 MB limit.
     - `800x600/02-club-dashboard` moved from `FAIL` (SSIM `0.9810`, diff `6.7158%`) to `PASS` (`1.0000`, `0.0000%`) — the pair that previously rendered the club panel in skeleton state now renders it identically in both engines.
     - `1024x768/02-club-dashboard` stayed `FAIL` (`0.8797`, `17.3256%`, best `dy=2`), so isolation did not affect the residual 2 px offset.
     - `1366x768/01-site-dashboard` stayed `FAIL` at `0.9959` (`0.3546%`) in this run; the next run (below) passed it.
+
+204. **The 2 px split is a shell-row allocation, not a border or padding**
+
+    - Run `49558350608` (`be864c8`) confirms the divergence starts between `div.desktop.club-content-active` (rect identical: 0,0,1024x600; padding-top 0; border-top 0) and `div#workspace` (y 46 vs 48, height 554 vs 552).
+    - `header.topbar` reports `display:flex`, `offsetHeight:58`, rect 0,0,1024x58, and `margin-top:0px` in both engines, yet `div#workspace` begins at 46 in Chromium — below the topbar's reported height. The topbar therefore occupies a 46/48 px row (grid or flex allocation) while its box overflows that row by 12/10 px.
+    - `div.desktop.club-content-active` and `div#workspace` both report `height` 600/554 and 600/552; the two children sum to 600 in both engines, so this is a distribution difference of exactly 2 px, not a lost or doubled element.
+    - Instrumentation extended with `margin-bottom`, `min-height`, `flex-grow/shrink/basis`, `grid-row/column` per child and `display`, `flex-direction`, `gap`, `grid-template-rows`, `align-content` on the shell root, so the next run names the allocation rule.
+    - Also observed: `1366x768/01-site-dashboard` passed in `49554026488` (`1.0000`, `0.0000%`) and failed in `49558350608` (`0.9959`, `0.3546%`). The same commit produced both outcomes, so that pair is not deterministic yet; its remaining diff is small (mean error `0.2220`) and is deferred until the 2 px offset is resolved.

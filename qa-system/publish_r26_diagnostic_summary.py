@@ -771,6 +771,10 @@ def shell_insets_table(pv: "PairView") -> list[str]:
         ("desktop border-top-width", c.get("borderTopWidth"), w.get("borderTopWidth")),
         ("desktop computed height", c.get("height"), w.get("height")),
         ("desktop min-height", c.get("minHeight"), w.get("minHeight")),
+        ("desktop display", c.get("display"), w.get("display")),
+        ("desktop flex-direction", c.get("flexDirection"), w.get("flexDirection")),
+        ("desktop grid-template-rows", c.get("gridTemplateRows"), w.get("gridTemplateRows")),
+        ("desktop gap", c.get("gap"), w.get("gap")),
     ]
     lines.append("| Property | Chromium | WebView2 |")
     lines.append("|----------|----------|----------|")
@@ -778,8 +782,8 @@ def shell_insets_table(pv: "PairView") -> list[str]:
         delta = _metric_delta(cv, wv)
         lines.append(f"| {label} | {cv or 'n/a'} | {wv or 'n/a'} | {delta} |")
     lines.append("")
-    lines.append("| Child (Chromium / WebView2) | Rect C / W | Display C / W | Margin-top C / W |")
-    lines.append("|------------------------------|-------------|----------------|-------------------|")
+    lines.append("| Child (Chromium / WebView2) | Rect C / W | Display C / W | Margin-top C / W | Margin-bottom C / W |")
+    lines.append("|------------------------------|-------------|----------------|-------------------|---------------------|")
     ck = c.get("children") or []
     wk = w.get("children") or []
     if not ck and not wk:
@@ -791,7 +795,8 @@ def shell_insets_table(pv: "PairView") -> list[str]:
             f"| {cstep.get('path') or 'n/a'} / {wstep.get('path') or 'n/a'} | "
             f"{_rect_text(cstep.get('rect'))} / {_rect_text(wstep.get('rect'))} | "
             f"{cstep.get('display') or 'n/a'} / {wstep.get('display') or 'n/a'} | "
-            f"{cstep.get('marginTop') or 'n/a'} / {wstep.get('marginTop') or 'n/a'} |"
+            f"{cstep.get('marginTop') or 'n/a'} / {wstep.get('marginTop') or 'n/a'} | "
+            f"{cstep.get('marginBottom') or 'n/a'} / {wstep.get('marginBottom') or 'n/a'} |"
         )
     lines.append("")
     return lines
