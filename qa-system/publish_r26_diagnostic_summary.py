@@ -753,6 +753,48 @@ def media_query_table(pv: "PairView") -> list[str]:
     return lines
 
 
+def position_chain_table(pv: "PairView", limit: int = 8) -> list[str]:
+    """Render the content-container position chain that explains the 2 px offset."""
+    c_shell = shell_of(pv.chrom_runtime)
+    w_shell = shell_of(pv.wv_runtime)
+    c_chains = c_shell.get("positionChains") or {}
+    w_chains = w_shell.get("positionChains") or {}
+    lines = ["**Position chain (content container upward):**", ""]
+    rendered = False
+    for selector in (".frame-shell", "#app-frame", ".sidebar"):
+        c_steps = c_chains.get(selector) or []
+        w_steps = w_chains.get(selector) or []
+        if not c_steps and not w_steps:
+            continue
+        rendered = True
+        lines.extend([f"`{selector}`", ""])
+        lines.extend(
+            [
+                "| # | Element (Chromium / WebView2) | Chromium rect | WebView2 rect | Rect delta | C position / top | W position / top | C margin-top | W margin-top |",
+                "|---|------------------------------|---------------|---------------|------------|------------------|------------------|--------------|--------------|",
+            ]
+        )
+        for index in range(min(max(len(c_steps), len(w_steps)), limit)):
+            cs = c_steps[index] if index < len(c_steps) else {}
+            ws = w_steps[index] if index < len(w_steps) else {}
+            c_rect = cs.get("rect") or {}
+            w_rect = ws.get("rect") or {}
+            delta = rect_delta(c_rect, w_rect) if c_rect and w_rect else "n/a"
+
+            def value(step, prop):
+                return (step.get("computed") or {}).get(prop) or "—"
+
+            lines.append(
+                f"| {index} | `{cs.get('path') or '—'}` / `{ws.get('path') or '—'}` | {fmt_rect(c_rect) or '—'} | {fmt_rect(w_rect) or '—'} | {delta} | {value(cs, 'position')} / {value(cs, 'top')} | {value(ws, 'position')} / {value(ws, 'top')} | {value(cs, 'margin-top')} | {value(ws, 'margin-top')} |"
+            )
+        lines.append("")
+    if not rendered:
+        lines.append("- Position-chain evidence was not recorded for this pair.")
+        lines.append("")
+        return lines
+    return lines
+
+
 def shell_pair_section(pv: "PairView") -> list[str]:
     c_shell = shell_of(pv.chrom_runtime)
     w_shell = shell_of(pv.wv_runtime)
@@ -785,6 +827,7 @@ def shell_pair_section(pv: "PairView") -> list[str]:
     lines.append("")
     lines.extend(ancestor_table(pv))
     lines.append("")
+    lines.extend(position_chain_table(pv))
     lines.append("**Effective topbar rules (read-only inspection):**")
     lines.append("")
     lines.extend(stylesheet_evidence_table(pv))

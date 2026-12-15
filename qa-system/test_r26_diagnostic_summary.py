@@ -539,6 +539,23 @@ def test_frame_probe_javascript_is_syntactically_valid():
     assert result.returncode == 0, result.stderr
 
 
+def test_position_chain_reveals_the_first_shifted_container():
+    module = load_generator()
+    rect = lambda y: {"x": 0, "y": y, "width": 808, "height": 554, "top": y, "right": 808, "bottom": y + 554, "left": 0}
+    step = lambda y, path: {
+        "depth": 0,
+        "path": path,
+        "rect": rect(y),
+        "computed": {"position": "relative", "top": "auto", "margin-top": "0px"},
+    }
+    pv = module.PairView("1024x768/02-club-dashboard")
+    pv.chrom_runtime = {"shell": {"topbarExists": True, "positionChains": {".frame-shell": [step(46, "div.frame-shell")], "#app-frame": [step(46, "iframe#app-frame")]}}}
+    pv.wv_runtime = {"shell": {"topbarExists": True, "positionChains": {".frame-shell": [step(48, "div.frame-shell")], "#app-frame": [step(48, "iframe#app-frame")]}}}
+    lines = module.position_chain_table(pv)
+    assert any("div.frame-shell" in line for line in lines)
+    assert any("y -2.0" in line for line in lines)
+
+
 def test_strict_empty_evidence():
     module = load_generator()
     with tempfile.TemporaryDirectory() as tmp:
@@ -571,8 +588,9 @@ def main() -> int:
     test_readiness_probe_is_rendered_from_capture_log()
     test_capture_log_in_evidence_root_is_not_mistaken_for_preflight_log()
     test_frame_probe_javascript_is_syntactically_valid()
+    test_position_chain_reveals_the_first_shifted_container()
     test_strict_empty_evidence()
-    print("R26 diagnostic summary synthetic tests: 13 test functions passed")
+    print("R26 diagnostic summary synthetic tests: all passed")
     return 0
 
 
