@@ -71,6 +71,20 @@ def main():
   session.send('Emulation.setEmulatedMedia',{'features':[{'name':'prefers-reduced-motion','value':'reduce'}]})
   session.send('Animation.enable')
   session.send('Animation.setPlaybackRate',{'playbackRate':0})
+ def canonicalize_chromium_shell(page):
+  """Mirror the packaged shell's root class in the browser fixture.
+
+  The packaged Tauri build marks <body> with is-tauri; the Chromium fixture is
+  served without the Tauri runtime, so body.is-tauri rules (the topbar clamp and
+  the shell insets) never apply there. Adding the same class makes both engines
+  evaluate the same shell contract instead of comparing two different shells.
+  The WebView2 side already carries the class and is not touched.
+  """
+  try:
+   if page.evaluate("()=>!!(document.body&&document.body.classList.contains('is-tauri'))"):return
+   page.evaluate("()=>{if(document.body)document.body.classList.add('is-tauri')}")
+  except Exception:
+   pass
  def reset_render_state(page):
   """Reset only presentation state; preserve auth/config and scenario data."""
   script="""()=>{try{window.scrollTo(0,0)}catch(e){};try{if(document.activeElement&&document.activeElement.blur)document.activeElement.blur()}catch(e){};for(const el of document.querySelectorAll('*')){if(el.scrollTop)el.scrollTop=0;if(el.scrollLeft)el.scrollLeft=0}return true}"""
@@ -158,7 +172,7 @@ def main():
     if key[0]==engine:
      if not target.is_closed():target.close()
      window_targets.pop(key,None)
-   page.goto(canonical_urls[engine],wait_until='commit',timeout=30000);page.wait_for_timeout(1000);prepare(page);normalize_page(page);current_viewports[engine]=s['viewport']
+   page.goto(canonical_urls[engine],wait_until='commit',timeout=30000);page.wait_for_timeout(1000);prepare(page);canonicalize_chromium_shell(page);normalize_page(page);current_viewports[engine]=s['viewport']
   page.set_viewport_size({'width':s['width'],'height':s['height']});page.wait_for_timeout(250);api_logs[engine].clear();console_logs[engine].clear();normalize_page(page);reset_render_state(page)
   target=page
   def activate():
@@ -209,7 +223,7 @@ def main():
       except Exception as exc:native={'diagnostic_error':type(exc).__name__+': '+str(exc)}
       raise RuntimeError(f"{engine} native window target did not appear for {s['app_id']}; pages={[p.url for p in page.context.pages]}; native_diagnostic={json.dumps(native,ensure_ascii=False,sort_keys=True)}")
     if engine=='chromium':target=event.value
-    window_targets[window_key]=target;normalize_page(target);target.on('console',lambda m:console(engine,m));target.on('response',lambda r:response_error(engine,r));target.on('pageerror',lambda e:console_logs[engine].append({'type':'pageerror','text':str(e)}));target.wait_for_load_state('domcontentloaded')
+    window_targets[window_key]=target;canonicalize_chromium_shell(target);normalize_page(target);target.on('console',lambda m:console(engine,m));target.on('response',lambda r:response_error(engine,r));target.on('pageerror',lambda e:console_logs[engine].append({'type':'pageerror','text':str(e)}));target.wait_for_load_state('domcontentloaded')
    target.set_viewport_size({'width':s['width'],'height':s['height']});target.wait_for_timeout(500);normalize_page(target);reset_render_state(target)
   else:activate();page.wait_for_timeout(500);normalize_page(page);reset_render_state(page)
   # Do not inject an inline style. R24 proves the app has actually left its
