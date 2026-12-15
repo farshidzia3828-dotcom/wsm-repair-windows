@@ -787,8 +787,8 @@ def shell_insets_table(pv: "PairView") -> list[str]:
         delta = _metric_delta(cv, wv)
         lines.append(f"| {label} | {cv or 'n/a'} | {wv or 'n/a'} | {delta} |")
     lines.append("")
-    lines.append("| Child (Chromium / WebView2) | Rect C / W | Display C / W | Margin-top C / W | Margin-bottom C / W |")
-    lines.append("|------------------------------|-------------|----------------|-------------------|---------------------|")
+    lines.append("| Child (Chromium / WebView2) | Rect C / W | Display C / W | Margin-top C / W | Margin-bottom C / W | Min-height C / W | Computed height C / W | Grid row C / W |")
+    lines.append("|------------------------------|-------------|----------------|-------------------|---------------------|-------------------|-----------------------|-------------------|")
     ck = c.get("children") or []
     wk = w.get("children") or []
     if not ck and not wk:
@@ -801,7 +801,10 @@ def shell_insets_table(pv: "PairView") -> list[str]:
             f"{_rect_text(cstep.get('rect'))} / {_rect_text(wstep.get('rect'))} | "
             f"{cstep.get('display') or 'n/a'} / {wstep.get('display') or 'n/a'} | "
             f"{cstep.get('marginTop') or 'n/a'} / {wstep.get('marginTop') or 'n/a'} | "
-            f"{cstep.get('marginBottom') or 'n/a'} / {wstep.get('marginBottom') or 'n/a'} |"
+            f"{cstep.get('marginBottom') or 'n/a'} / {wstep.get('marginBottom') or 'n/a'} | "
+            f"{cstep.get('minHeight') or 'n/a'} / {wstep.get('minHeight') or 'n/a'} | "
+            f"{cstep.get('height') or 'n/a'} / {wstep.get('height') or 'n/a'} | "
+            f"{cstep.get('gridRow') or 'n/a'} / {wstep.get('gridRow') or 'n/a'} |"
         )
     lines.append("")
     return lines
