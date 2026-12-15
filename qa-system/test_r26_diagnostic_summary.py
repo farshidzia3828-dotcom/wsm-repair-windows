@@ -93,6 +93,34 @@ def runtime(engine: str, key: str, *, inner_width=800, inner_height=600, native_
         "frameCount": 1,
         "frameSources": ["http://127.0.0.1:1420/club.html"],
         "background": "rgb(245, 245, 245)",
+        "shell": {
+            "topbarExists": True,
+            "topbarRect": rect(inner_width, 52),
+            "topbarOffsetHeight": 52,
+            "topbarScrollHeight": 52,
+            "topbarClientHeight": 52,
+            "topbarComputed": {"height": "52px", "line-height": "1.5", "font-size": "14px", "padding-top": "10px", "padding-bottom": "10px", "border-top-width": "1px", "border-bottom-width": "1px", "box-sizing": "border-box", "display": "flex", "position": "sticky", "align-items": "center"},
+            "ancestors": [
+                {"depth": 0, "tag": "header", "id": None, "cls": "topbar", "path": "header.topbar", "rect": rect(inner_width, 52), "offsetHeight": 52, "scrollHeight": 52, "clientHeight": 52, "computed": {"height": "52px", "line-height": "1.5"}},
+                {"depth": 1, "tag": "div", "id": None, "cls": "app-shell", "path": "div.app-shell", "rect": rect(inner_width, inner_height), "offsetHeight": inner_height, "scrollHeight": inner_height, "clientHeight": inner_height, "computed": {"height": "100vh"}},
+            ],
+            "children": [
+                {"tag": "span", "cls": "brand", "path": "span.brand", "rect": rect(120, 52), "textLength": 24, "lineHeight": "1.5", "fontSize": "14px", "display": "inline-flex", "position": "static", "whiteSpace": "nowrap", "overflowX": "visible", "overflowY": "visible"},
+            ],
+            "stylesheets": [
+                {"href": "http://127.0.0.1:1420/assets/app.css", "disabled": False, "ruleCount": 42, "relevant": [{"selector": ".topbar", "decls": {"height": "52px", "display": "flex", "box-sizing": "border-box"}, "media": None}]},
+            ],
+            "mediaQueries": [{"query": "(max-width: 760px)", "matches": False}, {"query": "(max-width: 900px)", "matches": False}, {"query": "(max-width: 1024px)", "matches": False}, {"query": "(max-width: 1200px)", "matches": False}, {"query": "(max-width: 1440px)", "matches": False}, {"query": "(max-width: 1920px)", "matches": False}],
+            "rootClasses": {"html": "theme-light", "body": "app-shell", "root": "wsm-desktop"},
+            "fonts": [{"family": "Inter", "style": "normal", "weight": "400", "status": "loaded"}],
+            "fontsStatus": "loaded",
+            "htmlComputed": {"height": "100%", "line-height": "1.5"},
+            "bodyComputed": {"height": "100vh", "line-height": "1.5"},
+            "documentScrollHeight": inner_height,
+            "documentClientHeight": inner_height,
+            "htmlRectHeight": inner_height,
+            "visualViewportOffset": {"top": 0, "left": 0},
+        },
     }
 
 
@@ -413,6 +441,48 @@ def test_origin_only_frame_source_is_not_iframe_geometry():
     assert "topbar rect differs" in " ".join(result["evidence"])
 
 
+def test_shell_evidence_is_rendered(report):
+    assert "## 4a. Shell geometry and CSS evidence" in report
+    assert "First differing ancestor" in report
+    assert "topbar computed line-height" in report
+    assert "Effective topbar rules" in report
+    assert "topbar" in report
+
+
+def test_first_differing_ancestor_detects_offset_shift():
+    module = load_generator()
+    rect = lambda y: {"x": 0, "y": y, "width": 800, "height": 52, "top": y, "right": 800, "bottom": y + 52, "left": 0}
+    chrom_shell = {
+        "topbarRect": rect(0),
+        "ancestors": [
+            {"depth": 0, "path": "header.topbar", "rect": rect(0), "computed": {"height": "52px"}},
+            {"depth": 1, "path": "div.app-shell", "rect": rect(0), "computed": {"height": "100vh"}},
+            {"depth": 2, "path": "div.workspace", "rect": rect(52), "computed": {"height": "calc(100vh - 52px)"}},
+        ],
+    }
+    wv_shell = {
+        "topbarRect": rect(0),
+        "ancestors": [
+            {"depth": 0, "path": "header.topbar", "rect": rect(0), "computed": {"height": "52px"}},
+            {"depth": 1, "path": "div.app-shell", "rect": rect(0), "computed": {"height": "100vh"}},
+            {"depth": 2, "path": "div.workspace", "rect": rect(54), "computed": {"height": "calc(100vh - 54px)"}},
+        ],
+    }
+    first = module.first_differing_ancestor(chrom_shell, wv_shell)
+    assert first is not None
+    assert first["path"] == "div.workspace"
+    assert first["depth"] == 2
+
+
+def test_shell_section_tolerates_missing_evidence():
+    module = load_generator()
+    pv = module.PairView("800x600/02-club-dashboard")
+    pv.chrom_runtime = {"innerWidth": 800, "innerHeight": 600}
+    pv.wv_runtime = {"innerWidth": 800, "innerHeight": 600}
+    lines = module.shell_pair_section(pv)
+    assert any("not recorded" in line for line in lines)
+
+
 def test_strict_empty_evidence():
     module = load_generator()
     with tempfile.TemporaryDirectory() as tmp:
@@ -438,10 +508,13 @@ def main() -> int:
     test_missing_offset_row_keeps_pair()
     test_strong_offset_beats_a_body_rect_measurement_artifact()
     test_origin_only_frame_source_is_not_iframe_geometry()
+    test_shell_evidence_is_rendered(report)
+    test_first_differing_ancestor_detects_offset_shift()
+    test_shell_section_tolerates_missing_evidence()
     test_capture_log_tail_is_rendered_from_preflight_dir()
     test_capture_log_in_evidence_root_is_not_mistaken_for_preflight_log()
     test_strict_empty_evidence()
-    print("R26 diagnostic summary synthetic tests: 13/13 passed")
+    print("R26 diagnostic summary synthetic tests: 16/16 passed")
     return 0
 
 

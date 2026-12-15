@@ -139,6 +139,7 @@ def geometry(diag: dict | None) -> dict | None:
         "readyState": diag.get("readyState"),
         "fontsStatus": diag.get("fontsStatus"),
         "storageKeys": diag.get("storageKeys"),
+        "shell": diag.get("shell") or {},
     }
 
 
@@ -615,6 +616,186 @@ def dom_rect_table(views: list[PairView]) -> list[str]:
     return lines
 
 
+
+SHELL_METRIC_PROPS = (
+    "height",
+    "min-height",
+    "max-height",
+    "line-height",
+    "font-size",
+    "padding-top",
+    "padding-bottom",
+    "border-top-width",
+    "border-bottom-width",
+    "box-sizing",
+    "display",
+    "position",
+    "align-items",
+    "overflow-y",
+    "white-space",
+)
+
+
+def shell_of(diag: dict | None) -> dict:
+    return (diag or {}).get("shell") or {}
+
+
+def _px(value):
+    try:
+        return float(str(value).replace("px", "").strip())
+    except Exception:
+        return None
+
+
+def _metric_delta(left, right) -> str:
+    if left is None and right is None:
+        return "not recorded"
+    if left == right:
+        return "same"
+    a, b = _px(left), _px(right)
+    if a is not None and b is not None:
+        return f"{a - b:+.1f}px"
+    return "differs"
+
+
+def first_differing_ancestor(chrom_shell: dict, wv_shell: dict, tolerance: float = 0.5) -> dict | None:
+    """Return the first ancestor whose rect or computed height differs."""
+    c_chain = chrom_shell.get("ancestors") or []
+    w_chain = wv_shell.get("ancestors") or []
+    for index in range(min(len(c_chain), len(w_chain))):
+        c = c_chain[index]
+        w = w_chain[index]
+        c_rect = c.get("rect") or {}
+        w_rect = w.get("rect") or {}
+        differs = rect_mismatch(c_rect, w_rect, tolerance) is True
+        c_height = (c.get("computed") or {}).get("height")
+        w_height = (w.get("computed") or {}).get("height")
+        if differs or (c_height and w_height and c_height != w_height):
+            return {
+                "depth": c.get("depth", index),
+                "path": c.get("path") or w.get("path"),
+                "c": c,
+                "w": w,
+                "delta": rect_delta(c_rect, w_rect),
+            }
+    return None
+
+
+def shell_metric_rows(pv: "PairView") -> list[tuple[str, object, object]]:
+    c = shell_of(pv.chrom_runtime)
+    w = shell_of(pv.wv_runtime)
+    rows = [
+        ("topbar offsetHeight", c.get("topbarOffsetHeight"), w.get("topbarOffsetHeight")),
+        ("topbar scrollHeight", c.get("topbarScrollHeight"), w.get("topbarScrollHeight")),
+        ("topbar clientHeight", c.get("topbarClientHeight"), w.get("topbarClientHeight")),
+    ]
+    c_comp = c.get("topbarComputed") or {}
+    w_comp = w.get("topbarComputed") or {}
+    for prop in SHELL_METRIC_PROPS:
+        cv = c_comp.get(prop)
+        wv = w_comp.get(prop)
+        if cv in (None, "") and wv in (None, ""):
+            continue
+        rows.append((f"topbar computed {prop}", cv, wv))
+    return rows
+
+
+def shell_metric_table(pv: "PairView") -> list[str]:
+    lines = ["| Metric | Chromium | WebView2 | Delta / match |", "|--------|----------|----------|---------------|"]
+    for label, cv, wv in shell_metric_rows(pv):
+        lines.append(f"| {label} | {fmt(cv)} | {fmt(wv)} | {_metric_delta(cv, wv)} |")
+    return lines
+
+
+def ancestor_table(pv: "PairView", limit: int = 8) -> list[str]:
+    c_chain = shell_of(pv.chrom_runtime).get("ancestors") or []
+    w_chain = shell_of(pv.wv_runtime).get("ancestors") or []
+    lines = ["| # | ancestor | Chromium rect | WebView2 rect | rect delta | height C / W |", "|---|----------|---------------|---------------|------------|-------------|"]
+    for index in range(min(limit, len(c_chain), len(w_chain))):
+        c = c_chain[index]
+        w = w_chain[index]
+        c_height = (c.get("computed") or {}).get("height")
+        w_height = (w.get("computed") or {}).get("height")
+        lines.append(
+            f"| {index} | `{c.get('path')}` | {fmt_rect(c.get('rect'))} | {fmt_rect(w.get('rect'))} | {rect_delta(c.get('rect'), w.get('rect'))} | {fmt(c_height)} / {fmt(w_height)} |"
+        )
+    return lines
+
+
+def stylesheet_evidence_table(pv: "PairView", limit: int = 6) -> list[str]:
+    lines = ["| Engine | stylesheet | selector | declarations |", "|--------|-----------|----------|--------------|"]
+    for engine, diag in (("Chromium", pv.chrom_runtime), ("WebView2", pv.wv_runtime)):
+        sheets = shell_of(diag).get("stylesheets") or []
+        rendered = 0
+        for sheet in sheets:
+            for rule in sheet.get("relevant") or []:
+                if rendered >= limit:
+                    break
+                decls = rule.get("decls") or {}
+                summary = "; ".join(f"{k}={v}" for k, v in list(decls.items())[:6])
+                lines.append(f"| {engine} | `{sheet.get('href') or 'inline'}` | `{rule.get('selector')}` | {summary} |")
+                rendered += 1
+            if rendered >= limit:
+                break
+        if rendered == 0:
+            lines.append(f"| {engine} | — | no matching topbar rule recorded | — |")
+    return lines
+
+
+def media_query_table(pv: "PairView") -> list[str]:
+    lines = ["| Media query | Chromium | WebView2 |", "|-------------|----------|----------|"]
+    c_queries = shell_of(pv.chrom_runtime).get("mediaQueries") or []
+    w_queries = shell_of(pv.wv_runtime).get("mediaQueries") or []
+    for index in range(min(len(c_queries), len(w_queries))):
+        c_query = c_queries[index]
+        w_query = w_queries[index]
+        lines.append(f"| `{c_query.get('query')}` | {fmt(c_query.get('matches'))} | {fmt(w_query.get('matches'))} |")
+    return lines
+
+
+def shell_pair_section(pv: "PairView") -> list[str]:
+    c_shell = shell_of(pv.chrom_runtime)
+    w_shell = shell_of(pv.wv_runtime)
+    lines = [f"### `{pv.key}`", ""]
+    has_evidence = bool(c_shell.get("topbarExists") is not None or c_shell.get("ancestors")) or bool(
+        w_shell.get("topbarExists") is not None or w_shell.get("ancestors")
+    )
+    if not has_evidence:
+        lines.append("- Shell geometry evidence was not recorded for this pair.")
+        lines.append("")
+        return lines
+    first = first_differing_ancestor(c_shell, w_shell)
+    metric_diffs = [row for row in shell_metric_rows(pv) if _metric_delta(row[1], row[2]) not in ("same", "not recorded")]
+    if not first and not metric_diffs:
+        lines.append("- Shell metrics, ancestor chain, topbar rules, and media-query state match between Chromium and WebView2.")
+        lines.append("")
+        return lines
+    if first:
+        lines.append(
+            f"- **First differing ancestor:** `{first.get('path')}` (depth {first.get('depth')}) — Chromium `{fmt_rect(first['c'].get('rect'))}` vs WebView2 `{fmt_rect(first['w'].get('rect'))}` ({first.get('delta')})."
+        )
+    else:
+        lines.append("- **First differing ancestor:** none recorded (ancestor chains match or evidence is incomplete).")
+    lines.append("")
+    lines.append("**Topbar metrics (Chromium vs WebView2):**")
+    lines.append("")
+    lines.extend(shell_metric_table(pv))
+    lines.append("")
+    lines.append("**Ancestor chain (topbar upward):**")
+    lines.append("")
+    lines.extend(ancestor_table(pv))
+    lines.append("")
+    lines.append("**Effective topbar rules (read-only inspection):**")
+    lines.append("")
+    lines.extend(stylesheet_evidence_table(pv))
+    lines.append("")
+    lines.append("**Media queries:**")
+    lines.append("")
+    lines.extend(media_query_table(pv))
+    lines.append("")
+    return lines
+
+
 def pair_detail(pv: PairView) -> list[str]:
     comp = pv.comparator or {}
     off = pv.offset or {}
@@ -692,6 +873,10 @@ def pair_detail(pv: PairView) -> list[str]:
         lines.append(f"| {label} | {cv} | {wv} | {delta} |")
     lines.append("")
 
+    lines.append("**Shell metrics (topbar):**")
+    lines.append("")
+    lines.extend(shell_metric_table(pv))
+    lines.append("")
     for engine, diag, png in (("Chromium", pv.chrom_capture, pv.chrom_png), ("WebView2", pv.wv_capture, pv.wv_png)):
         lines.append(f"**{engine} capture diagnostics:**")
         lines.append("")
@@ -835,6 +1020,13 @@ def build_report(evidence_root: Path, preflight: Path, views: list[PairView]) ->
     lines.append("")
     for pv in views:
         lines.extend(safe_pair_detail(pv))
+
+    lines.append("## 4a. Shell geometry and CSS evidence")
+    lines.append("")
+    lines.append("Read-only computed-style and stylesheet evidence. It explains layout differences without changing any acceptance screenshot.")
+    lines.append("")
+    for pv in views:
+        lines.extend(shell_pair_section(pv))
 
     lines.append("## 4. Cross-pair observations")
     lines.append("")
