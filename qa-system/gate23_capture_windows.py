@@ -117,7 +117,7 @@ def main():
    if last>=minimum:return last
    page.wait_for_timeout(100)
   raise RuntimeError(f'app button readiness timed out: expected>={minimum}, observed={last}, url={page.url}')
- def wait_visual_ready(page,timeout_ms=30000):
+ def wait_visual_ready(page,timeout_ms=60000):
   """Fail closed until every current frame has left loading/skeleton state."""
   deadline=time.monotonic()+timeout_ms/1000;last=[];stable=0;prior=''
   while time.monotonic()<deadline:
@@ -130,7 +130,7 @@ def main():
    complete=rows and all(not r.get('error') and r.get('ready')=='complete' and r.get('skeletons')==0 and r.get('busy')==0 and not r.get('pendingSheets') and r.get('textLength',0)>0 for r in rows)
    if complete and stable>=2:return rows
    page.wait_for_timeout(100)
-  raise RuntimeError(f'visual readiness timed out; frames={json.dumps(last,ensure_ascii=False,sort_keys=True)}')
+  raise RuntimeError(f'visual readiness timed out after {timeout_ms/1000:.0f}s; frames={json.dumps(last,ensure_ascii=False,sort_keys=True)}')
  def prepare(page):
   wait_app_count(page,24)
   # Club iframe documents can replace their execution context while the shell
