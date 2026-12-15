@@ -850,3 +850,27 @@ Current workspace size remains approximately 83 MB, below the 100 MB limit.
     - Builder now requires a real non-symlink evidence root/output, fingerprints each file with pre/post size+mtime stability around streamed SHA-256, and aborts if bytes change while hashing.
     - Manifest publication now uses same-directory temporary output, flush, `fsync`, atomic replace, and cleanup.
     - Symlink-output test preserves the external sentinel; injected hash-time mutation is blocked; clean manifest builds and verifies. Engineering binding, fixtures, and mini suite remain PASS.
+
+193. **R26 diagnostic summary could not be read back from the PR**
+
+    - The comment step serialized the markdown as a bare JSON string, so GitHub rejected the PATCH with a 422 that `continue-on-error` masked; the marked comment stayed byte-identical across runs.
+    - The summary now posts through `Invoke-RestMethod` with `@{ body = ... } | ConvertTo-Json`, updating the marked comment or creating it, and `GITHUB_TOKEN` is mapped explicitly because workflow tokens are not injected as environment variables automatically.
+    - The summary generator also publishes the same Markdown to `$GITHUB_STEP_SUMMARY` and stdout, so classification no longer depends on downloading the artifact blob.
+
+194. **Capture log never reached the summary or the artifact**
+
+    - The capture step teed stdout/stderr to `parity-evidence/capture.log` while the generator and the artifact glob read `r23-preflight/capture.log`; section 4b was therefore always empty.
+    - The tee now writes `r23-preflight/capture.log`, appends instead of overwriting, and seeds stage markers (`start`, `launched`, `cdp-ready`, `capture-start`, `finally`) before the capture process runs, so a failure before Python still leaves readable evidence.
+    - The same path is included in the canonical workflow's `r26-diagnostic-summary` artifact.
+
+195. **Summary generator mislabelled the two failures**
+
+    - Pair `1024x768/02-club-dashboard` was labelled B because its body layout rect measured 768 px in Chromium and 600 px in WebView2; a 2 px vertical shift removed 93% of the pixel error (aligned mean abs channel error 0.2391 vs 3.2863, improvement ratio 0.0728), and the painted content ends at the same y in both engines. A quantified translation is now classified before body-rect heuristics.
+    - Pair `1366x768/01-site-dashboard` was labelled C solely because the iframe source origin differs between the QA fixture loopback server and the packaged Tauri origin while every frame rect is identical. Frame comparison now uses path/query/hash, and the topbar rect is compared as shell geometry.
+    - Regression tests cover both patterns; the synthetic suite is 13/13.
+
+196. **R26 preflight re-run reproduces 2/4 with the corrected classification**
+
+    - Run `49492674155`: `1024x768/02-club-dashboard` FAIL (SSIM 0.8797, 17.3256% changed, best offset dx=0 dy=2, aligned error 0.2391, improvement 0.0728) → A global translation/offset.
+    - `1366x768/01-site-dashboard` FAIL (SSIM 0.9810, 6.7158% changed, best offset 0,0, topbar rect 1366x70 vs 1366x48, body/frame rects identical) → B shell/client geometry.
+    - `800x600/02-club-dashboard` and `800x600/03-pos` PASS. Full 125 remains blocked; no pixel-level patch was applied because the evidence does not isolate a single safe variable.
