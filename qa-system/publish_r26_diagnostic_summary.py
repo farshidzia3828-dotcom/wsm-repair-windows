@@ -95,6 +95,9 @@ def rect_mismatch(a, b, tolerance: float = 1.0) -> bool | None:
 def size_mismatch(a, b, tolerance: float = 1.0) -> bool | None:
     if not a or not b:
         return None
+    if any(component is None for component in (a[0], a[1], b[0], b[1])):
+        # A missing native measurement is not evidence of a geometry mismatch.
+        return None
     return abs(float(a[0]) - float(b[0])) > tolerance or abs(float(a[1]) - float(b[1])) > tolerance
 
 

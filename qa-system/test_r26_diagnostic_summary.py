@@ -270,6 +270,13 @@ def test_classifications(report):
     assert "F — blank/near-blank WebView2 surface" in report
 
 
+def test_missing_native_size_is_not_a_mismatch():
+    module = load_generator()
+    assert module.size_mismatch((None, 600), (800, 600)) is None
+    assert module.size_mismatch((800, 600), (800, 600)) is False
+    assert module.size_mismatch((800, 600), (900, 600)) is True
+
+
 def test_missing_offset_row_keeps_pair():
     with tempfile.TemporaryDirectory() as tmp:
         fixture = build_fixture(Path(tmp))
@@ -312,7 +319,7 @@ def main() -> int:
         test_geometry_values_are_rendered(report)
         test_classifications(report)
     test_strict_empty_evidence()
-    print("R26 diagnostic summary synthetic tests: 6/6 passed")
+    print("R26 diagnostic summary synthetic tests: 7/7 passed")
     return 0
 
 
