@@ -919,3 +919,10 @@ Current workspace size remains approximately 83 MB, below the 100 MB limit.
     - The app registers a worker (`navigator.serviceWorker`), and the failing runs interleave with runs that complete, which is consistent with SW activation racing the first capture-time fetch rather than a deterministic route failure.
     - Change: `isolate_service_workers()` unregisters workers and waits briefly for `navigator.serviceWorker.ready` before the capture starts, so every API read is answered by the QA router in both engines. The frame probe now records `sw_controller` so the next run shows whether control was actually present.
     - This is a single isolation variable; it does not alter the app bundle, the comparator, the thresholds, or the readiness rule.
+
+203. **Service-worker isolation cleared the club-panel hang**
+
+    - Run `49554026488` (commit `b2fa337`, isolation plus `sw_controller`) reached capture and completed: `3/4` pairs passed, up from `2/4`.
+    - `800x600/02-club-dashboard` moved from `FAIL` (SSIM `0.9810`, diff `6.7158%`) to `PASS` (`1.0000`, `0.0000%`) — the pair that previously rendered the club panel in skeleton state now renders it identically in both engines.
+    - `1024x768/02-club-dashboard` stayed `FAIL` (`0.8797`, `17.3256%`, best `dy=2`), so isolation did not affect the residual 2 px offset.
+    - `1366x768/01-site-dashboard` stayed `FAIL` at `0.9959` (`0.3546%`) in this run; the next run (below) passed it.

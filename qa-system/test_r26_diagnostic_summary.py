@@ -511,6 +511,22 @@ def test_shell_section_renders_chain_when_metrics_match():
     assert any("y -2.0" in line for line in lines)
 
 
+def test_shell_insets_table_reveals_the_content_offset():
+    module = load_generator()
+    child = lambda y: {"path": "div#workspace", "display": "block", "marginTop": "0px",
+                       "rect": {"x": 0, "y": y, "width": 1024, "height": 554}}
+    pv = module.PairView("1024x768/02-club-dashboard")
+    pv.chrom_runtime = {"shell": {"shellInsets": {"paddingTop": "0px", "borderTopWidth": "0px",
+                                                   "height": "600px", "minHeight": "0px",
+                                                   "children": [child(46)]}}}
+    pv.wv_runtime = {"shell": {"shellInsets": {"paddingTop": "0px", "borderTopWidth": "0px",
+                                               "height": "600px", "minHeight": "0px",
+                                               "children": [child(48)]}}}
+    lines = module.shell_insets_table(pv)
+    assert any("desktop padding-top" in line for line in lines)
+    assert any("div#workspace" in line for line in lines)
+
+
 def test_first_differing_ancestor_detects_offset_shift():
     module = load_generator()
     rect = lambda y: {"x": 0, "y": y, "width": 800, "height": 52, "top": y, "right": 800, "bottom": y + 52, "left": 0}

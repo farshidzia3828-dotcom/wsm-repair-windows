@@ -753,6 +753,50 @@ def media_query_table(pv: "PairView") -> list[str]:
     return lines
 
 
+def _rect_text(rect: dict) -> str:
+    if not rect:
+        return "n/a"
+    return (f"x={rect.get('x')}, y={rect.get('y')}, w={rect.get('width')}, "
+            f"h={rect.get('height')}")
+
+
+def shell_insets_table(pv: "PairView") -> list[str]:
+    c = (shell_of(pv.chrom_runtime) or {}).get("shellInsets") or {}
+    w = (shell_of(pv.wv_runtime) or {}).get("shellInsets") or {}
+    if not c and not w:
+        return []
+    lines = ["**Desktop shell insets (content offset inside the shell):**", ""]
+    rows = [
+        ("desktop padding-top", c.get("paddingTop"), w.get("paddingTop")),
+        ("desktop border-top-width", c.get("borderTopWidth"), w.get("borderTopWidth")),
+        ("desktop computed height", c.get("height"), w.get("height")),
+        ("desktop min-height", c.get("minHeight"), w.get("minHeight")),
+    ]
+    lines.append("| Property | Chromium | WebView2 |")
+    lines.append("|----------|----------|----------|")
+    for label, cv, wv in rows:
+        delta = _metric_delta(cv, wv)
+        lines.append(f"| {label} | {cv or 'n/a'} | {wv or 'n/a'} | {delta} |")
+    lines.append("")
+    lines.append("| Child (Chromium / WebView2) | Rect C / W | Display C / W | Margin-top C / W |")
+    lines.append("|------------------------------|-------------|----------------|-------------------|")
+    ck = c.get("children") or []
+    wk = w.get("children") or []
+    if not ck and not wk:
+        lines.append("| n/a | n/a | n/a | n/a |")
+    for index in range(max(len(ck), len(wk))):
+        cstep = ck[index] if index < len(ck) else {}
+        wstep = wk[index] if index < len(wk) else {}
+        lines.append(
+            f"| {cstep.get('path') or 'n/a'} / {wstep.get('path') or 'n/a'} | "
+            f"{_rect_text(cstep.get('rect'))} / {_rect_text(wstep.get('rect'))} | "
+            f"{cstep.get('display') or 'n/a'} / {wstep.get('display') or 'n/a'} | "
+            f"{cstep.get('marginTop') or 'n/a'} / {wstep.get('marginTop') or 'n/a'} |"
+        )
+    lines.append("")
+    return lines
+
+
 def position_chain_differs(pv: "PairView", tolerance: float = 0.5) -> bool:
     c_chains = shell_of(pv.chrom_runtime).get("positionChains") or {}
     w_chains = shell_of(pv.wv_runtime).get("positionChains") or {}
@@ -845,6 +889,7 @@ def shell_pair_section(pv: "PairView") -> list[str]:
     lines.append("")
     lines.extend(ancestor_table(pv))
     lines.append("")
+    lines.extend(shell_insets_table(pv))
     lines.extend(position_chain_table(pv))
     lines.append("**Effective topbar rules (read-only inspection):**")
     lines.append("")
