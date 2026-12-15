@@ -960,3 +960,18 @@ Current workspace size remains approximately 83 MB, below the 100 MB limit.
     - The packaged shell's own rule (`body.is-tauri .desktop { grid-template-rows: 48px minmax(0,1fr) !important; }`) declares 48 px, and WebView2 resolves exactly that. Chromium resolves 46 px, so the fixture is not reproducing the packaged shell contract.
     - Change: after `canonicalize_chromium_shell()` adds `is-tauri`, inject an adopted stylesheet that pins `.desktop.club-content-active` to `48px minmax(0,1fr)` for viewports at or above 761 px. The rule mirrors the packaged contract and is scoped so the ≤760 px mobile layout keeps its own `calc(58px + env(safe-area-inset-top))` track.
     - Also reverted the message-traffic instrumentation (`49608649067`): `prepare()` timed out at `observed=24` because wrapping `window.postMessage` changed the handshake path, and the probe produced no usable evidence.
+
+209. **Exact permission/connection contract extracted (read-only)**
+
+    - In `source68/wp-store-manager/wsm-app/assets/index-BUDK1z4Q.js`, `cn(r)` is the app-state setter. It merges `r` into the in-memory state and, when `window.parent !== window`, posts this message to the parent at `location.origin`:
+      `{type:"WSM_APP_PERMISSIONS", authenticated: <token present && device_id !== "0">, loaded: !!Lr.devicePermissionsLoaded, permissions: Array.isArray(Lr.devicePermissions) ? Lr.devicePermissions : [], is_super_admin: <role check>}`.
+    - In `source68/wp-store-manager/wsm-app/desktop.html`, the parent listener for `WSM_APP_PERMISSIONS` only updates the global header/notification visibility and, when `authenticated === true && loaded === true`, marks `#app-frame` as loaded and hides the loading branch. It does **not** dispatch `wsm:connected` and does not forward the payload into the iframe.
+    - The `wsm:connected` CustomEvent is dispatched only in `ne(K)` immediately after a successful `auth/login` response (`detail: {device_permissions|permissions|capabilities, is_super_admin, role}`). It is not dispatched on normal app boot.
+    - The boot path is `m_` -> `Yw()` (`GET /app-init`) -> requires `E.me` -> `g(E.me)` sets `devicePermissionsLoaded` from `device_permissions`, `permissions`, or `capabilities` -> `cn({appInitReady:true, devicePermissionsLoaded:...})`. The catch path falls back to `Promise.allSettled([settings, me])` and only calls `cn({appInitReady:true})`; it does not apply `g(me)` to the permission state.
+    - The QA router currently answers `/app-init` with the generic `{"success":true,"items":[],"data":[]}` payload (no `me`). That makes `Yw()` throw, takes the catch path, leaves `devicePermissionsLoaded=false`, and matches the observed two skeleton rows plus `connectedCount=0`. The existing `/me` fixture already returns `permissions:["manage_options"]`, which `g()` accepts as a device-permission array.
+
+210. **Diagnostic instrumentation for the boot/response path**
+
+    - Add a read-only `message` listener that records only message type, origin, source role, detail key names, and array flags; no payload values or credentials.
+    - Extend API request logs with response key names, whether a `me` object was present, and whether an accepted permission array was present. This distinguishes an empty `/app-init` envelope from a successful `/me` response without changing readiness or fixtures.
+    - Extend the readiness probe with the message log, message role, and `wsm:connected` event count. No `postMessage` wrapper is installed in this round.
