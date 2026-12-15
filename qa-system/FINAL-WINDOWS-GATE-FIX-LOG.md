@@ -953,3 +953,10 @@ Current workspace size remains approximately 83 MB, below the 100 MB limit.
 
     - The nested-shape payload (`{"pending":[],"total":0,"count":0}`) produced the same iframe snapshot and the same nine polls in `49567339605`, so it was not reverted-for-safety alone but because the target did not improve.
     - Reverted to the previous bare-array answer so the next round carries a single variable. The polling itself remains unexplained; the probe now records each skeleton's ancestor chain and the full `#root` markup to identify which section owns the two rows.
+
+208. **Canonicalize the packaged shell's 48 px first track in the Chromium fixture**
+
+    - Run `49601315135` (`295f32f`) confirms the media-query explanation is excluded: `(max-width: 900px)` is `false` in both engines, `(max-width: 1024px)` and `(min-width: 761px)` are `true` in both, and `.workspace` resolves to `216px 808px` in both. The 46 px track therefore does not come from the shipped media query.
+    - The packaged shell's own rule (`body.is-tauri .desktop { grid-template-rows: 48px minmax(0,1fr) !important; }`) declares 48 px, and WebView2 resolves exactly that. Chromium resolves 46 px, so the fixture is not reproducing the packaged shell contract.
+    - Change: after `canonicalize_chromium_shell()` adds `is-tauri`, inject an adopted stylesheet that pins `.desktop.club-content-active` to `48px minmax(0,1fr)` for viewports at or above 761 px. The rule mirrors the packaged contract and is scoped so the ≤760 px mobile layout keeps its own `calc(58px + env(safe-area-inset-top))` track.
+    - Also reverted the message-traffic instrumentation (`49608649067`): `prepare()` timed out at `observed=24` because wrapping `window.postMessage` changed the handshake path, and the probe produced no usable evidence.
