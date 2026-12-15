@@ -102,9 +102,20 @@ def main():
  def sw_controller(page):
   return page.evaluate("()=>{try{const c=navigator.serviceWorker&&navigator.serviceWorker.controller;return c?String(c.scriptURL||'active'):'none'}catch(e){return 'error:'+String(e)} }")
  def club_frame(page):
-  for f in page.frames:
-   if 'index.html' in f.url and 'club' in f.url:return f
-  return None
+  """Select the app iframe by its stable URL shape, not by the current route."""
+  children=[f for f in page.frames if f!=page.main_frame]
+  exact=[]
+  for f in children:
+   try:
+    parsed=urlsplit(f.url);path=parsed.path or '';query=parsed.query or ''
+    is_index=('/index.html' in path) or path.endswith('/index.html') or path.endswith('index.html')
+    has_desktop=any(part=='desktop=1' for part in query.split('&'))
+    if is_index and has_desktop:exact.append(f)
+   except Exception:pass
+  if len(exact)==1:return exact[0],'url-path-index.html+query-desktop=1'
+  if len(exact)>1:return None,'ambiguous-multiple-matching-child-frames'
+  if len(children)==1:return children[0],'fallback-single-child-frame'
+  return None,'no-matching-child-frame'
  def club_frame_state(frame):
   return frame.evaluate("""async()=>{const sw=navigator.serviceWorker;let registrations=null;try{registrations=sw&&typeof sw.getRegistrations==='function'?(await sw.getRegistrations()).length:null}catch(e){registrations='error:'+String(e)}const c=window.__wsmConnected||null;const sk=document.querySelectorAll('.skeleton').length;const err=!!(document.body&&document.body.innerText.includes('دریافت مجوزهای دستگاه ناموفق بود'));return{controller:sw&&sw.controller?String(sw.controller.scriptURL||'active'):null,registrations,registerCalls:(window.__wsmSwRegister&&window.__wsmSwRegister.calls)||[],overrideInstalled:!!(window.__wsmSwRegister&&window.__wsmSwRegister.installed),connected:c,connectedCount:window.__wsmConnectedCount||0,skeletons:sk,errorUi:err,buttons:document.querySelectorAll('[data-app-id]').length}}""")
  def canonicalize_chromium_shell(page):
@@ -217,25 +228,28 @@ def main():
    poll_started=time.monotonic();deadline=poll_started+10.0;attempt=0;last_frame_state=None;last_frame_error=None;last_page_state=None
    while True:
     frames=list(page.frames)
-    try:frame=next((f for f in frames if 'index.html' in f.url and 'club' in f.url),None)
-    except Exception:frame=None
+    try:frame,selection_reason=club_frame(page)
+    except Exception as exc:frame=None;selection_reason='selection-error:'+str(exc)
     try:page_state=page_sw_state(page)
     except Exception as exc:page_state={'error':str(exc)}
     frame_state=None;frame_error=None
     if frame is not None:
      try:frame_state=club_frame_state(frame)
      except Exception as exc:frame_error=str(exc)
-    last_frame_state=frame_state;last_frame_error=frame_error;last_page_state=page_state
-    print(f'[sw-isolation-poll] engine={engine} attempt={attempt} elapsed_s={time.monotonic()-poll_started:.2f} frame_count={len(frames)} frame_urls={json.dumps([f.url for f in frames][:12],ensure_ascii=False)} frame_found={frame is not None} frame_state={json.dumps(frame_state,ensure_ascii=False) if frame_state else "missing"} frame_error={frame_error!r} page_state={json.dumps(page_state,ensure_ascii=False)}',flush=True)
+    last_frame_state=frame_state;last_frame_error=frame_error;last_page_state=page_state;last_selection_reason=selection_reason
+    page_ok=(isinstance(page_state,dict) and 'error' not in page_state and page_state.get("overrideInstalled") is True and page_state.get("controller") is None and page_state.get("registrations")==0)
+    print(f'[sw-isolation-poll] engine={engine} attempt={attempt} elapsed_s={time.monotonic()-poll_started:.2f} frame_count={len(frames)} frame_urls={json.dumps([f.url for f in frames][:12],ensure_ascii=False)} selection_reason={selection_reason} frame_found={frame is not None} frame_url={(frame.url if frame is not None else "missing")} frame_state={json.dumps(frame_state,ensure_ascii=False) if frame_state else "missing"} frame_error={frame_error!r} page_ok={page_ok} page_state={json.dumps(page_state,ensure_ascii=False)}',flush=True)
+    if not page_ok:
+     raise RuntimeError(f'service-worker isolation failed for {engine} main page: {page_state}')
     if frame is not None and frame_state is not None:
      if frame_state["controller"] is None and frame_state["registrations"]==0 and frame_state["overrideInstalled"] is True:break
-     raise RuntimeError(f'service-worker isolation failed for {engine}: frame_url={frame.url} state={frame_state}')
+     raise RuntimeError(f'service-worker isolation failed for {engine}: frame_url={frame.url} reason={selection_reason} state={frame_state}')
     if time.monotonic()>=deadline:break
     attempt+=1;page.wait_for_timeout(500)
    if last_frame_state is None:
     raise RuntimeError(f'service-worker isolation failed for {engine}: target frame not attached within 10s; frame_error={last_frame_error!r}; last_page_state={last_page_state}')
-   frame=next((f for f in page.frames if 'index.html' in f.url and 'club' in f.url),None);state=last_frame_state
-   print(f'[sw-isolation] engine={engine} desktop_controller={desktop_controller} frame_url={(frame.url if frame is not None else "missing")}')
+   frame,selection_reason=club_frame(page);state=last_frame_state
+   print(f'[sw-isolation] engine={engine} desktop_controller={desktop_controller} frame_url={(frame.url if frame is not None else "missing")} selection_reason={selection_reason}')
    print(f'[sw-isolation] engine={engine} override_installed={state["overrideInstalled"]} register_calls={state["registerCalls"]} controller={state["controller"]} registrations={state["registrations"]} connected_count={state["connectedCount"]} connected_keys={(state["connected"] or {}).get("keys")} skeletons={state["skeletons"]} buttons={state["buttons"]}')
   except Exception as exc:
    log_failure(engine,exc)
