@@ -776,6 +776,7 @@ def shell_insets_table(pv: "PairView") -> list[str]:
         ("desktop grid-template-rows", c.get("gridTemplateRows"), w.get("gridTemplateRows")),
         ("desktop gap", c.get("gap"), w.get("gap")),
         ("desktop inline style", c.get("inlineStyle"), w.get("inlineStyle")),
+        ("desktop style cssText", c.get("cssText"), w.get("cssText")),
         ("global topbar rect", c.get("globalTopbar"), w.get("globalTopbar")),
         ("global topbar offsetHeight", c.get("globalTopbarHeight"), w.get("globalTopbarHeight")),
         ("topbar margin-bottom", c.get("topbarMarginBottom"), w.get("topbarMarginBottom")),
@@ -786,7 +787,13 @@ def shell_insets_table(pv: "PairView") -> list[str]:
     for label, cv, wv in rows:
         delta = _metric_delta(cv, wv)
         lines.append(f"| {label} | {cv or 'n/a'} | {wv or 'n/a'} | {delta} |")
-    lines.append("")
+    for engine_label, rules in (("Chromium", c.get("desktopRules") or []), ("WebView2", w.get("desktopRules") or [])):
+        if not rules:
+            continue
+        lines.append(f"**{engine_label} rules mentioning grid-template-rows and desktop:**")
+        for rule in rules:
+            lines.append(f"- `{rule.get('selector')}` — `{rule.get('text')}` (sheet `{rule.get('href') or 'inline'}`)")
+        lines.append("")
     lines.append("| Child (Chromium / WebView2) | Rect C / W | Display C / W | Margin-top C / W | Margin-bottom C / W | Min-height C / W | Computed height C / W | Grid row C / W |")
     lines.append("|------------------------------|-------------|----------------|-------------------|---------------------|-------------------|-----------------------|-------------------|")
     ck = c.get("children") or []
