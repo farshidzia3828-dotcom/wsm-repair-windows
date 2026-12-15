@@ -882,3 +882,10 @@ Current workspace size remains approximately 83 MB, below the 100 MB limit.
     - The failure path now prints a read-only `frame_probe` for every frame (skeleton markup, `#root` snippet, `WSM_LocalDBReady` race with a 3 s cap, `window.__wsmUnhandledRejections`, `window.__wsmErrors`, storage keys) plus all API calls including background routes. The init script records unhandled rejections and window errors because `pageerror` does not surface unhandled promise rejections.
     - The summary generator renders that probe as `## 4c. Readiness failure frame probe`, so the next run's diagnosis is readable in the Job Summary and PR comment without downloading the artifact blob.
     - The gate itself is unchanged: it still fails closed on skeletons, `aria-busy`, pending stylesheets, or empty text.
+
+198. **The frame probe itself was invalid JavaScript**
+
+    - The first probe run (`49517648347`) reported `TypeError: Frame.evaluate() got an unexpected keyword argument 'timeout'` for every frame: this Playwright build's `Frame.evaluate` has no `timeout` parameter, so the probe never executed.
+    - Removing that keyword exposed a second defect: the probe expression was missing the closing brace of the arrow-function body, so `node --check` rejected it. The evidence path was therefore untested end to end.
+    - The probe now uses a bounded in-page `Promise.race` for the local-DB wait (3 s) instead of relying on a Playwright timeout, ends with a valid arrow body, and was exercised against a stub DOM (`local_db_ready: pending-3s` reported correctly).
+    - A regression test extracts the probe expression from `gate23_capture_windows.py` and runs `node --check` when Node is available, so a syntax or shape regression fails the suite rather than a Windows run.

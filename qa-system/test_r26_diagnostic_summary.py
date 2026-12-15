@@ -523,6 +523,22 @@ def test_shell_section_tolerates_missing_evidence():
     assert any("not recorded" in line for line in lines)
 
 
+def test_frame_probe_javascript_is_syntactically_valid():
+    import shutil
+    import re as regex
+    module = load_generator()
+    source = (ROOT / "qa-system" / "gate23_capture_windows.py").read_text(encoding="utf-8")
+    match = regex.search(r'probe\.append\(frame\.evaluate\("""(.*?)"""\)\)', source, regex.S)
+    assert match, "frame probe JavaScript not found"
+    node = shutil.which("node")
+    if not node:
+        return
+    script = Path(tempfile.mkdtemp()) / "probe.js"
+    script.write_text("(" + match.group(1) + ")\n", encoding="utf-8")
+    result = subprocess.run([node, "--check", str(script)], text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+
+
 def test_strict_empty_evidence():
     module = load_generator()
     with tempfile.TemporaryDirectory() as tmp:
@@ -554,6 +570,7 @@ def main() -> int:
     test_capture_log_tail_is_rendered_from_preflight_dir()
     test_readiness_probe_is_rendered_from_capture_log()
     test_capture_log_in_evidence_root_is_not_mistaken_for_preflight_log()
+    test_frame_probe_javascript_is_syntactically_valid()
     test_strict_empty_evidence()
     print("R26 diagnostic summary synthetic tests: 13 test functions passed")
     return 0
