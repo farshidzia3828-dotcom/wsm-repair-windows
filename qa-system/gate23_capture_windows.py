@@ -35,7 +35,7 @@ def main():
  server=Server(('127.0.0.1',0),Handler);threading.Thread(target=server.serve_forever,daemon=True).start();origin=f'http://127.0.0.1:{server.server_port}'
  shot={e:a.evidence/'gate-2-screenshots'/e for e in ('chromium','webview2')};trace={e:a.evidence/'gate-3-traces'/e for e in ('chromium','webview2')};diagnostics={e:a.evidence/'gate23-diagnostics'/e for e in ('chromium','webview2')}
  for p in [*shot.values(),*trace.values(),*diagnostics.values()]:p.mkdir(parents=True,exist_ok=True)
- init="""(()=>{const fixed=1760000000000,NativeDate=Date;class FixedDate extends NativeDate{constructor(...a){super(...(a.length?a:[fixed]))}static now(){return fixed}};Object.defineProperty(window,'Date',{value:FixedDate});let seed=123456789;Math.random=()=>((seed=(1103515245*seed+12345)%2147483648)/2147483648);localStorage.setItem('wsm_api','https://rointansupplement.ir/wp-json/wsm/v1/');localStorage.setItem('wsm_token','capture-token');localStorage.setItem('wsm_refresh','capture-refresh');localStorage.setItem('wsm_sign_key','capture-sign');localStorage.setItem('wsm_device_id','1');localStorage.setItem('wsm_role','administrator');localStorage.removeItem('wsm_pending_login');window.__wsmUnhandledRejections=[];window.addEventListener('unhandledrejection',event=>{try{window.__wsmUnhandledRejections.push(String(event&&event.reason&&event.reason.message||event&&event.reason||'unhandled'))}catch(e){}});window.__wsmErrors=[];window.addEventListener('error',event=>{try{window.__wsmErrors.push(String(event.message||'error'))}catch(e){}})})()"""
+ init="""(()=>{const fixed=1760000000000,NativeDate=Date;class FixedDate extends NativeDate{constructor(...a){super(...(a.length?a:[fixed]))}static now(){return fixed}};Object.defineProperty(window,'Date',{value:FixedDate});let seed=123456789;Math.random=()=>((seed=(1103515245*seed+12345)%2147483648)/2147483648);localStorage.setItem('wsm_api','https://rointansupplement.ir/wp-json/wsm/v1/');localStorage.setItem('wsm_token','capture-token');localStorage.setItem('wsm_refresh','capture-refresh');localStorage.setItem('wsm_sign_key','capture-sign');localStorage.setItem('wsm_device_id','1');localStorage.setItem('wsm_role','administrator');localStorage.removeItem('wsm_pending_login');window.__wsmUnhandledRejections=[];window.addEventListener('unhandledrejection',event=>{try{window.__wsmUnhandledRejections.push(String(event&&event.reason&&event.reason.message||event&&event.reason||'unhandled'))}catch(e){}});window.__wsmErrors=[];window.addEventListener('error',event=>{try{window.__wsmErrors.push(String(event.message||'error'))}catch(e){}});window.__wsmConnected=null;window.addEventListener('wsm:connected',function(e){try{var d=e&&e.detail||{};window.__wsmConnected={keys:Object.keys(d).slice(0,12),hasArray:Array.isArray(d.device_permissions)||Array.isArray(d.permissions)||Array.isArray(d.capabilities),at:Date.now()}}catch(err){}})})()"""
  api_logs={'chromium':[],'webview2':[]};console_logs={'chromium':[],'webview2':[]};window_targets={};canonical_urls={};current_viewports={};session_cache={};background_routes={'me','portal/buffet/pending','club/portal-reviews/count','messages/inbox'}
  def cdp_session(page):
   session=session_cache.get(page)
@@ -80,9 +80,13 @@ def main():
   excludes persisted registrations; this also removes one created during load.
   """
   try:
-   page.evaluate("async()=>{if(!('serviceWorker' in navigator))return 0;const regs=await navigator.serviceWorker.getRegistrations();let removed=0;for(const reg of regs){try{if(await reg.unregister())removed++}catch(e){}}try{await Promise.race([navigator.serviceWorker.ready,new Promise(r=>setTimeout(()=>r(null),1000))])}catch(e){}return removed}")
+   return page.evaluate("async()=>{if(!('serviceWorker' in navigator))return 0;const regs=await navigator.serviceWorker.getRegistrations();let removed=0;for(const reg of regs){try{if(await reg.unregister())removed++}catch(e){}}try{await Promise.race([navigator.serviceWorker.ready,new Promise(r=>setTimeout(()=>r(null),1000))])}catch(e){}return removed}")
   except Exception:
-   pass
+   return None
+ def sw_controller(page):
+  return page.evaluate("()=>{try{const c=navigator.serviceWorker&&navigator.serviceWorker.controller;return c?String(c.scriptURL||'active'):'none'}catch(e){return 'error:'+String(e)} }")
+ def app_permission_state(page):
+  return page.evaluate("()=>{const c=window.__wsmConnected||null;const sk=document.querySelectorAll('.skeleton').length;const err=!!(document.body&&document.body.innerText.includes('دریافت مجوزهای دستگاه ناموفق بود'));return{connected:c,skeletons:sk,errorUi:err,buttons:document.querySelectorAll('[data-app-id]').length}}")
  def canonicalize_chromium_shell(page):
   """Mirror the packaged shell's root class in the browser fixture.
 
@@ -185,7 +189,24 @@ def main():
     if key[0]==engine:
      if not target.is_closed():target.close()
      window_targets.pop(key,None)
-   page.goto(canonical_urls[engine],wait_until='commit',timeout=30000);page.wait_for_timeout(1000);prepare(page);isolate_service_workers(page);canonicalize_chromium_shell(page);normalize_page(page);current_viewports[engine]=s['viewport']
+   page.goto(canonical_urls[engine],wait_until='commit',timeout=30000);page.wait_for_timeout(1000);prepare(page)
+  controller_before=sw_controller(page);removed=isolate_service_workers(page);controller_after_unregister=sw_controller(page)
+  page.reload(wait_until='commit',timeout=15000);page.wait_for_timeout(1500)
+  controller_after=sw_controller(page)
+  print(f'[sw-isolation] engine={engine} controller_before={controller_before} unregistered={removed} controller_after_unregister={controller_after_unregister} controller_after_reload={controller_after}')
+  if controller_after!='none':
+   raise RuntimeError(f'service worker still controls the document after reload ({controller_after}); refusing capture')
+  canonicalize_chromium_shell(page);normalize_page(page);prepare(page)
+  controller_pre_capture=sw_controller(page)
+  print(f'[sw-isolation] engine={engine} controller_pre_capture={controller_pre_capture}')
+  if controller_pre_capture!='none':
+   raise RuntimeError(f'service worker regained control before capture ({controller_pre_capture}); refusing capture')
+  state=app_permission_state(page)
+  connected=state["connected"]
+  app_init=('unknown' if connected is None else ('true' if state["skeletons"]==0 else 'false'))
+  loaded=bool(connected and connected.get("hasArray"))
+  print(f'[sw-isolation] engine={engine} appInitReady={app_init} devicePermissionsLoaded={loaded} devicePermissionsError={state["errorUi"]} skeletons={state["skeletons"]} buttons={state["buttons"]}')
+  current_viewports[engine]=s['viewport']
   page.set_viewport_size({'width':s['width'],'height':s['height']});page.wait_for_timeout(250);api_logs[engine].clear();console_logs[engine].clear();normalize_page(page);reset_render_state(page)
   target=page
   def activate():
