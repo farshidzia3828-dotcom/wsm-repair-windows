@@ -911,3 +911,11 @@ Current workspace size remains approximately 83 MB, below the 100 MB limit.
     - Change: `canonicalize_chromium_shell()` adds `is-tauri` to `<body>` in the Chromium fixture after `prepare()` and before normalization, for both the desktop page and Chromium popup targets. WebView2 is untouched; no production file, CSS, threshold, or screenshot path changes.
     - Measurement-only additions in the same round: `positionChains` in `diagnostic_gate2.py` and the `Position chain` table in the summary generator, so the first shifted container is named directly.
     - This is a single behavioral variable (one class on one root element); the earlier geometry, capture, and readiness code is unchanged.
+
+202. **A registered service worker can hold the club panel in its loading state**
+
+    - Two consecutive runs (`49543684440`, `49547387939`) stopped at the readiness gate with exactly the same iframe snapshot (2 skeletons, 0 text) while the WebView2 frame probe showed `local_db_ready: resolved`, `has_tauri: true`, no unhandled rejections, and requests already issued for `/wp-json/wsm/v1/club/settings`, `/app-init`, `/me`, `/dashboard` and `/products/expiring`.
+    - The skeleton markup (`<div class="skeleton h-20 w-full">` ×2) matches `Un({rows:2})`, the club-settings panel's loading branch, which is driven by `or.loading` for that endpoint. A fulfilled response clears it; a request answered or dropped by a service worker never settles.
+    - The app registers a worker (`navigator.serviceWorker`), and the failing runs interleave with runs that complete, which is consistent with SW activation racing the first capture-time fetch rather than a deterministic route failure.
+    - Change: `isolate_service_workers()` unregisters workers and waits briefly for `navigator.serviceWorker.ready` before the capture starts, so every API read is answered by the QA router in both engines. The frame probe now records `sw_controller` so the next run shows whether control was actually present.
+    - This is a single isolation variable; it does not alter the app bundle, the comparator, the thresholds, or the readiness rule.

@@ -71,6 +71,18 @@ def main():
   session.send('Emulation.setEmulatedMedia',{'features':[{'name':'prefers-reduced-motion','value':'reduce'}]})
   session.send('Animation.enable')
   session.send('Animation.setPlaybackRate',{'playbackRate':0})
+ def isolate_service_workers(page):
+  """Remove a registered worker so capture-time API reads stay routed.
+
+  The app registers a service worker; when it controls the page, fetch() calls
+  can be answered (or dropped) by the worker instead of the QA router, which
+  leaves a panel in its loading state indefinitely. A fresh profile already
+  excludes persisted registrations; this also removes one created during load.
+  """
+  try:
+   page.evaluate("async()=>{if(!('serviceWorker' in navigator))return 0;const regs=await navigator.serviceWorker.getRegistrations();let removed=0;for(const reg of regs){try{if(await reg.unregister())removed++}catch(e){}}try{await Promise.race([navigator.serviceWorker.ready,new Promise(r=>setTimeout(()=>r(null),1000))])}catch(e){}return removed}")
+  except Exception:
+   pass
  def canonicalize_chromium_shell(page):
   """Mirror the packaged shell's root class in the browser fixture.
 
@@ -172,7 +184,7 @@ def main():
     if key[0]==engine:
      if not target.is_closed():target.close()
      window_targets.pop(key,None)
-   page.goto(canonical_urls[engine],wait_until='commit',timeout=30000);page.wait_for_timeout(1000);prepare(page);canonicalize_chromium_shell(page);normalize_page(page);current_viewports[engine]=s['viewport']
+   page.goto(canonical_urls[engine],wait_until='commit',timeout=30000);page.wait_for_timeout(1000);prepare(page);isolate_service_workers(page);canonicalize_chromium_shell(page);normalize_page(page);current_viewports[engine]=s['viewport']
   page.set_viewport_size({'width':s['width'],'height':s['height']});page.wait_for_timeout(250);api_logs[engine].clear();console_logs[engine].clear();normalize_page(page);reset_render_state(page)
   target=page
   def activate():
@@ -223,7 +235,7 @@ def main():
       except Exception as exc:native={'diagnostic_error':type(exc).__name__+': '+str(exc)}
       raise RuntimeError(f"{engine} native window target did not appear for {s['app_id']}; pages={[p.url for p in page.context.pages]}; native_diagnostic={json.dumps(native,ensure_ascii=False,sort_keys=True)}")
     if engine=='chromium':target=event.value
-    window_targets[window_key]=target;canonicalize_chromium_shell(target);normalize_page(target);target.on('console',lambda m:console(engine,m));target.on('response',lambda r:response_error(engine,r));target.on('pageerror',lambda e:console_logs[engine].append({'type':'pageerror','text':str(e)}));target.wait_for_load_state('domcontentloaded')
+    window_targets[window_key]=target;isolate_service_workers(target);canonicalize_chromium_shell(target);normalize_page(target);target.on('console',lambda m:console(engine,m));target.on('response',lambda r:response_error(engine,r));target.on('pageerror',lambda e:console_logs[engine].append({'type':'pageerror','text':str(e)}));target.wait_for_load_state('domcontentloaded')
    target.set_viewport_size({'width':s['width'],'height':s['height']});target.wait_for_timeout(500);normalize_page(target);reset_render_state(target)
   else:activate();page.wait_for_timeout(500);normalize_page(page);reset_render_state(page)
   # Do not inject an inline style. R24 proves the app has actually left its
@@ -237,7 +249,7 @@ def main():
    probe=[]
    for frame in page.frames:
     try:
-     probe.append(frame.evaluate("""async()=>{const root=document.querySelector('#root');const skels=[...document.querySelectorAll('.skeleton,[data-skeleton]')];let localDbReady='no-db';try{if(window.WSM_LocalDBReady)localDbReady=await Promise.race([window.WSM_LocalDBReady.then(()=> 'resolved',()=> 'rejected'),new Promise(r=>setTimeout(()=>r('pending-3s'),3000))])}catch(e){localDbReady='error:'+String(e&&e.message||e)}return{url:location.pathname+location.hash,skeletons:skels.length,skeleton_html:skels.slice(0,2).map(x=>x.outerHTML.slice(0,180)),root_html:root?root.innerHTML.slice(0,400):null,body_text:(document.body?document.body.innerText:'').slice(0,200),has_tauri:!!window.__TAURI__,local_db:!!window.WSM_LocalDB,local_db_ready:localDbReady,storage_keys:[...Array(Math.min(20,localStorage.length))].map((_,i)=>localStorage.key(i)),prefs:(localStorage.getItem('wsm_prefs')||'').slice(0,200),unhandled_rejections:window.__wsmUnhandledRejections||[],window_errors:window.__wsmErrors||[],resource_urls:[...new Set(performance.getEntriesByType('resource').map(e=>new URL(e.name).pathname))].filter(n=>n.includes('wsm')||n.includes('club')).slice(0,20)}}"""))
+     probe.append(frame.evaluate("""async()=>{const root=document.querySelector('#root');const skels=[...document.querySelectorAll('.skeleton,[data-skeleton]')];let localDbReady='no-db';try{if(window.WSM_LocalDBReady)localDbReady=await Promise.race([window.WSM_LocalDBReady.then(()=> 'resolved',()=> 'rejected'),new Promise(r=>setTimeout(()=>r('pending-3s'),3000))])}catch(e){localDbReady='error:'+String(e&&e.message||e)}return{url:location.pathname+location.hash,skeletons:skels.length,skeleton_html:skels.slice(0,2).map(x=>x.outerHTML.slice(0,180)),root_html:root?root.innerHTML.slice(0,400):null,body_text:(document.body?document.body.innerText:'').slice(0,200),has_tauri:!!window.__TAURI__,sw_controller:!!(navigator.serviceWorker&&navigator.serviceWorker.controller),local_db:!!window.WSM_LocalDB,local_db_ready:localDbReady,storage_keys:[...Array(Math.min(20,localStorage.length))].map((_,i)=>localStorage.key(i)),prefs:(localStorage.getItem('wsm_prefs')||'').slice(0,200),unhandled_rejections:window.__wsmUnhandledRejections||[],window_errors:window.__wsmErrors||[],resource_urls:[...new Set(performance.getEntriesByType('resource').map(e=>new URL(e.name).pathname))].filter(n=>n.includes('wsm')||n.includes('club')).slice(0,20)}}"""))
 
     except Exception as frame_error:probe.append({'error':type(frame_error).__name__+': '+str(frame_error)})
    try:
