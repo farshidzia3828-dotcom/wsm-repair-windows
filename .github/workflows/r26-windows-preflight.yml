@@ -289,6 +289,8 @@ jobs:
         if: always() && github.event_name == 'pull_request'
         continue-on-error: true
         shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           $summaryPath = Join-Path $env:EVIDENCE 'R26-WINDOWS-DIAGNOSTIC-SUMMARY.md'
           if (-not (Test-Path $summaryPath)) {
