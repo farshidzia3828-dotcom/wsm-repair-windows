@@ -941,3 +941,10 @@ Current workspace size remains approximately 83 MB, below the 100 MB limit.
     - The QA router answers every endpoint except `me` with `{"success":true,"items":[],"data":[]}`. A polling loop that reads a nested field (for example `data.pending`) sees `undefined` rather than an empty list and can stay in its loading branch indefinitely.
     - The 800x600 club pair passes with the identical router payload, so the endpoint is not universally wrong; the extra section it feeds is only mounted at the wider layout.
     - Change (one variable): answer `portal/buffet/pending` with `{"success":true,"items":[],"data":{"pending":[],"total":0,"count":0}}`, keeping the empty list but adding the nested fields the panel can read. No other route, threshold, or fixture changes.
+
+206. **The shell root's grid rows are explicitly 46/554 versus 48/552**
+
+    - Run `49567339605` (`a6d6315`) reached capture; the buffet-pending payload change did not alter the club frame (the pair still failed at `0.8797` / `17.3256%`), and the 800x600 club pair remained `PASS` (`1.0000`, `0.0000%`).
+    - `div.desktop.club-content-active` reports `display:grid` with `grid-template-rows: 46px 554px` in Chromium and `48px 552px` in WebView2; padding-top and border-top-width are `0px` in both, and the two rows sum to the identical 600 px shell height.
+    - The rows are therefore explicit pixel allocations, not content-derived `auto` rows: the 2 px is not coming from a collapsed margin or a border. Either an inline style computed by app JavaScript or a stylesheet rule produces them.
+    - Instrumentation extended with `desktop.inlineStyle` and the `.wsm-global-topbar` rect/offsetHeight, the header element whose height such a rule would most likely measure.

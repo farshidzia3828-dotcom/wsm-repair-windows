@@ -775,6 +775,9 @@ def shell_insets_table(pv: "PairView") -> list[str]:
         ("desktop flex-direction", c.get("flexDirection"), w.get("flexDirection")),
         ("desktop grid-template-rows", c.get("gridTemplateRows"), w.get("gridTemplateRows")),
         ("desktop gap", c.get("gap"), w.get("gap")),
+        ("desktop inline style", c.get("inlineStyle"), w.get("inlineStyle")),
+        ("global topbar rect", c.get("globalTopbar"), w.get("globalTopbar")),
+        ("global topbar offsetHeight", c.get("globalTopbarHeight"), w.get("globalTopbarHeight")),
     ]
     lines.append("| Property | Chromium | WebView2 |")
     lines.append("|----------|----------|----------|")
