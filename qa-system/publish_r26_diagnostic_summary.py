@@ -983,6 +983,64 @@ def capture_log_tail(preflight: Path, limit: int = 120) -> list[str]:
     return lines[-limit:]
 
 
+def readiness_probe_section(preflight: Path, limit: int = 6) -> list[str]:
+    """Render the read-only frame probe emitted when visual readiness times out."""
+    path = preflight / "capture.log"
+    if not path.is_file():
+        return []
+    probes = []
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if '"readiness_failure"' not in line:
+                continue
+            start = line.find("{")
+            end = line.rfind("}")
+            if start < 0 or end <= start:
+                continue
+            try:
+                payload = json.loads(line[start:end + 1])
+            except Exception:
+                continue
+            probe = payload.get("frame_probe") or []
+            if probe:
+                probes.append((payload.get("readiness_failure"), probe, payload.get("recent_api_requests") or []))
+    except Exception:
+        return []
+    if not probes:
+        return []
+    lines = [
+        "## 4c. Readiness failure frame probe",
+        "",
+        "Read-only probe captured after the readiness deadline. It reports what each frame was still waiting on; it never mutates app state.",
+        "",
+    ]
+    for number, (error, probe, api_calls) in enumerate(probes[:limit], 1):
+        lines.extend([f"### Probe {number}", ""])
+        lines.append(f"- **Error:** `{error}`")
+        if api_calls:
+            recent = ", ".join(f"`{item.get('route')}`" for item in api_calls[-8:])
+            lines.append(f"- **Recent API calls:** {recent}")
+        else:
+            lines.append("- **Recent API calls:** none")
+        lines.extend([
+            "",
+            "| Frame URL | Skeletons | Local DB ready | Unhandled rejections | Window errors | Storage keys |",
+            "|-----------|-----------|----------------|----------------------|---------------|--------------|",
+        ])
+        for row in probe:
+            if row.get("error"):
+                lines.append(f"| — | — | — | — | `{row['error']}` | — |")
+                continue
+            rejections = "; ".join(str(item) for item in (row.get("unhandled_rejections") or [])[:2]) or "—"
+            errors = "; ".join(str(item) for item in (row.get("window_errors") or [])[:2]) or "—"
+            keys = ", ".join(f"`{key}`" for key in (row.get("storage_keys") or [])[:8]) or "—"
+            lines.append(
+                f"| `{row.get('url', '?')}` | {row.get('skeletons', '?')} | {row.get('local_db_ready', '?')} | {rejections} | {errors} | {keys} |"
+            )
+        lines.append("")
+    return lines
+
+
 def build_report(evidence_root: Path, preflight: Path, views: list[PairView]) -> str:
     comparator = load_json(preflight / "gate-2-preflight.json") or {}
     offset = load_json(preflight / "r26-offset-analysis.json") or {}
@@ -1072,6 +1130,7 @@ def build_report(evidence_root: Path, preflight: Path, views: list[PairView]) ->
         lines.extend(capture_log)
         lines.append("```")
         lines.append("")
+    lines.extend(readiness_probe_section(preflight))
 
     lines.append("## 5. Classification summary")
     lines.append("")

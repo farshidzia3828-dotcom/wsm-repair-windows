@@ -874,3 +874,11 @@ Current workspace size remains approximately 83 MB, below the 100 MB limit.
     - Run `49492674155`: `1024x768/02-club-dashboard` FAIL (SSIM 0.8797, 17.3256% changed, best offset dx=0 dy=2, aligned error 0.2391, improvement 0.0728) → A global translation/offset.
     - `1366x768/01-site-dashboard` FAIL (SSIM 0.9810, 6.7158% changed, best offset 0,0, topbar rect 1366x70 vs 1366x48, body/frame rects identical) → B shell/client geometry.
     - `800x600/02-club-dashboard` and `800x600/03-pos` PASS. Full 125 remains blocked; no pixel-level patch was applied because the evidence does not isolate a single safe variable.
+
+197. **Readiness failure was reported but not explained**
+
+    - Runs `49500614950`, `49503070710` and `49505802938` all stopped at the visual-readiness gate with the same frame snapshot: the desktop shell was `ready:complete` with 0 skeletons, while the club iframe (`/index.html#/club?club=overview`) kept 2 skeleton elements, 0 text, and `rootChildren:1` for the whole budget.
+    - The capture step logged only the timeout message, and the summary generator could only quote the log tail. The frame state that explains a permanent skeleton (local-DB promise, unhandled rejections, window errors, storage keys) was not recorded, so repeated runs could not distinguish a route failure, a blocked bootstrap, or a genuinely slow render.
+    - The failure path now prints a read-only `frame_probe` for every frame (skeleton markup, `#root` snippet, `WSM_LocalDBReady` race with a 3 s cap, `window.__wsmUnhandledRejections`, `window.__wsmErrors`, storage keys) plus all API calls including background routes. The init script records unhandled rejections and window errors because `pageerror` does not surface unhandled promise rejections.
+    - The summary generator renders that probe as `## 4c. Readiness failure frame probe`, so the next run's diagnosis is readable in the Job Summary and PR comment without downloading the artifact blob.
+    - The gate itself is unchanged: it still fails closed on skeletons, `aria-busy`, pending stylesheets, or empty text.

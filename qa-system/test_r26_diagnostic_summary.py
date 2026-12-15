@@ -354,6 +354,46 @@ def test_capture_log_tail_is_rendered_from_preflight_dir():
         assert "chromium baseline 800x600/02-club-dashboard" in report
 
 
+def test_readiness_probe_is_rendered_from_capture_log():
+    with tempfile.TemporaryDirectory() as tmp:
+        fixture = build_fixture(Path(tmp))
+        probe_line = json.dumps(
+            {
+                "readiness_failure": "visual readiness timed out after 60s",
+                "frame_probe": [
+                    {
+                        "url": "/index.html#/club?club=overview",
+                        "skeletons": 2,
+                        "local_db": True,
+                        "local_db_ready": "pending-3s",
+                        "unhandled_rejections": ["TypeError: cannot read properties of undefined"],
+                        "window_errors": [],
+                        "storage_keys": ["wsm_api", "wsm_token", "wsm_prefs"],
+                    }
+                ],
+                "recent_api_requests": [],
+            },
+            ensure_ascii=False,
+        )
+        log_path = fixture["preflight"] / "capture.log"
+        log_path.write_text(
+            "preflight capture started\n" + probe_line + "\nTraceback (most recent call last):\n",
+            encoding="utf-8",
+        )
+        out = fixture["root"] / "R26-WINDOWS-DIAGNOSTIC-SUMMARY.md"
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--evidence", str(fixture["root"])],
+            text=True,
+            capture_output=True,
+        )
+        assert result.returncode == 0, result.stderr
+        report = out.read_text(encoding="utf-8")
+        assert "## 4c. Readiness failure frame probe" in report
+        assert "pending-3s" in report
+        assert "TypeError: cannot read properties of undefined" in report
+        assert "wsm_api" in report
+
+
 def test_capture_log_in_evidence_root_is_not_mistaken_for_preflight_log():
     with tempfile.TemporaryDirectory() as tmp:
         fixture = build_fixture(Path(tmp))
@@ -512,9 +552,10 @@ def main() -> int:
     test_first_differing_ancestor_detects_offset_shift()
     test_shell_section_tolerates_missing_evidence()
     test_capture_log_tail_is_rendered_from_preflight_dir()
+    test_readiness_probe_is_rendered_from_capture_log()
     test_capture_log_in_evidence_root_is_not_mistaken_for_preflight_log()
     test_strict_empty_evidence()
-    print("R26 diagnostic summary synthetic tests: 16/16 passed")
+    print("R26 diagnostic summary synthetic tests: 13 test functions passed")
     return 0
 
 
