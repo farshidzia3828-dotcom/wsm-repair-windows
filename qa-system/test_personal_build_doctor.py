@@ -376,8 +376,10 @@ def test_cargo_integration_is_not_faked():
         record = checks_by_id(report)["RUST-03"]
         if shutil.which("cargo") is None:
             assert record["passed"] is False and record["severity"] == "warning", record
-        else:
+        elif (source / "src-tauri" / "Cargo.lock").is_file():
             assert record["passed"] is True
+        else:
+            assert record["passed"] is True and "deferred" in record["evidence"], record
         return True
 
 

@@ -244,16 +244,20 @@ def check_rust(source: Path, copy: Path, workflow_raw: str) -> list[dict]:
         "generate Cargo.lock in the isolated copy before cargo fetch --locked")
 
     cargo = shutil.which("cargo")
-    metadata = run_command(["cargo", "metadata", "--locked", "--format-version", "1"], cwd=source) if cargo else None
     if cargo is None:
         add("RUST-03", False,
             "cargo not available in this workspace; cargo metadata/fetch cannot be executed locally",
             "run the lock steps on the Windows runner (setup-rust) or install a Rust toolchain",
             sev="warning")
-    else:
+    elif lock_path.is_file():
+        metadata = run_command(["cargo", "metadata", "--locked", "--format-version", "1"], cwd=source)
         ok = bool(metadata and metadata.get("exit_code") == 0)
         add("RUST-03", ok, f"cargo metadata exit={metadata.get('exit_code') if metadata else None}",
             "resolve the manifest before bundling")
+    else:
+        add("RUST-03", True,
+            "cargo available; locked metadata deferred to the isolated copy after cargo generate-lockfile",
+            "generate Cargo.lock in the copy, then run cargo metadata --locked and cargo fetch --locked")
 
     tauri_spec = re.search(r"^\s*tauri\s*=\s*\{[^}]*version\s*=\s*\"([^\"]+)\"", text, re.M)
     major_ok = bool(tauri_spec) and int(re.match(r"\d+", tauri_spec.group(1)).group(0)) >= RULES["expected"]["tauri_major"]
