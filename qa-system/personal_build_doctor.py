@@ -33,6 +33,17 @@ RULES_PATH = HERE / "personal_build_doctor_rules.json"
 RULES = json.loads(RULES_PATH.read_text(encoding="utf-8"))
 
 STAGE_ORDER = ["source", "node", "rust", "workflow", "security", "packaging", "artifacts"]
+ENGINE_STATES = [
+    "preflight", "copy_source", "prepare_config", "resolve_node_lock", "verify_node_lock",
+    "install_node", "resolve_cargo_lock", "verify_cargo_lock", "fetch_rust", "doctor_final",
+    "tauri_build", "static_gate", "nsis_bundle", "install", "verify_webview2", "launch",
+    "smoke_test", "uninstall", "verify_source", "package_artifacts", "complete",
+]
+
+
+def engine_source(workflow_path: Path) -> str:
+    candidate = workflow_path.resolve().parent.parent.parent / "qa-system" / "personal_build_engine.py"
+    return candidate.read_text(encoding="utf-8", errors="replace") if candidate.is_file() else ""
 
 
 # ---------------------------------------------------------------------------
@@ -46,15 +57,16 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+SOURCE_MANIFEST_PREFIX = "source68/wp-store-manager/"
+
+
 def manifest(root: Path) -> dict[str, str]:
     result: dict[str, str] = {}
     for path in sorted(root.rglob("*")):
         if not path.is_file():
             continue
-        rel = path.relative_to(root)
-        if any(part in {"node_modules", "target", ".git", ".venv", "__pycache__"} for part in rel.parts):
-            continue
-        result[rel.as_posix()] = sha256_file(path)
+        rel = SOURCE_MANIFEST_PREFIX + path.relative_to(root).as_posix()
+        result[rel] = sha256_file(path)
     return result
 
 
@@ -178,7 +190,7 @@ def check_source(source: Path, copy: Path) -> list[dict]:
     return records
 
 
-def check_node(source: Path, copy: Path, workflow_raw: str) -> list[dict]:
+def check_node(source: Path, copy: Path, workflow_raw: str, engine_raw: str = "", final_mode: bool = False) -> list[dict]:
     records = []
     package_json = source / RULES["expected"]["package_json"]
     config = load_json(package_json)
@@ -190,8 +202,13 @@ def check_node(source: Path, copy: Path, workflow_raw: str) -> list[dict]:
     add("NODE-01", config is not None, f"{package_json}: " + ("parsed" if config else "missing or invalid"),
         "restore a valid package.json")
 
-    lockfiles = [name for name in RULES["expected"]["node_lockfiles"] if (source / name).is_file()]
-    workflow_generates = "--package-lock-only" in workflow_raw and "npm ci" in workflow_raw
+    lockfiles = [name for name in RULES["expected"]["node_lockfiles"]
+                 if ((copy if final_mode else source) / name).is_file()]
+    if engine_raw:
+        workflow_generates = ('"npm", "install", "--package-lock-only' in engine_raw
+                              and '"npm", "ci"' in engine_raw)
+    else:
+        workflow_generates = "--package-lock-only" in workflow_raw and "npm ci" in workflow_raw
     add("NODE-02", bool(lockfiles) or workflow_generates,
         f"lockfiles={lockfiles or ['none']}; workflow generates lockfile={workflow_generates}",
         "generate a temporary package-lock.json in the isolated copy before npm ci")
@@ -219,7 +236,7 @@ def check_node(source: Path, copy: Path, workflow_raw: str) -> list[dict]:
     return records
 
 
-def check_rust(source: Path, copy: Path, workflow_raw: str) -> list[dict]:
+def check_rust(source: Path, copy: Path, workflow_raw: str, engine_raw: str = "", final_mode: bool = False) -> list[dict]:
     records = []
     manifest_path = source / RULES["expected"]["cargo_manifest"]
     add = lambda cid, ok, ev, act="none", sev=None: records.append(
@@ -237,20 +254,44 @@ def check_rust(source: Path, copy: Path, workflow_raw: str) -> list[dict]:
     add("RUST-01", bool(name and version), f"{manifest_path}: name={name} version={version}",
         "restore src-tauri/Cargo.toml")
 
-    lock_path = source / RULES["expected"]["cargo_lock"]
-    workflow_generates = "generate-lockfile" in workflow_raw and "cargo metadata" in workflow_raw
+    lock_path = (copy if final_mode else source) / RULES["expected"]["cargo_lock"]
+    if engine_raw:
+        workflow_generates = ('"cargo", "generate-lockfile' in engine_raw
+                              and '"cargo", "metadata"' in engine_raw)
+    else:
+        workflow_generates = "generate-lockfile" in workflow_raw and "cargo metadata" in workflow_raw
     add("RUST-02", lock_path.is_file() or workflow_generates,
         f"cargo lock: {'present' if lock_path.is_file() else 'absent'}; workflow generates={workflow_generates}",
         "generate Cargo.lock in the isolated copy before cargo fetch --locked")
 
     cargo = shutil.which("cargo")
-    if cargo is None:
+    if final_mode:
+        if cargo is None:
+            add("RUST-03", False,
+                "cargo unavailable; locked metadata cannot run in the isolated copy",
+                "install a Rust toolchain and re-run the final doctor", sev="blocking")
+        elif not lock_path.is_file():
+            add("RUST-03", False, "Cargo.lock missing in the isolated copy",
+                "generate and verify Cargo.lock before the final doctor", sev="blocking")
+        else:
+            metadata = run_command(["cargo", "metadata", "--locked", "--format-version", "1",
+                                    "--manifest-path", "src-tauri/Cargo.toml"], cwd=copy)
+            fetched = run_command(["cargo", "fetch", "--locked", "--manifest-path", "src-tauri/Cargo.toml"],
+                                  cwd=copy)
+            ok = bool(metadata and fetched and metadata.get("exit_code") == 0
+                     and fetched.get("exit_code") == 0)
+            add("RUST-03", ok,
+                f"locked metadata exit={metadata.get('exit_code') if metadata else None}; "
+                f"cargo fetch exit={fetched.get('exit_code') if fetched else None}",
+                "resolve the manifest and fetch locked dependencies before bundling")
+    elif cargo is None:
         add("RUST-03", False,
             "cargo not available in this workspace; cargo metadata/fetch cannot be executed locally",
             "run the lock steps on the Windows runner (setup-rust) or install a Rust toolchain",
             sev="warning")
     elif lock_path.is_file():
-        metadata = run_command(["cargo", "metadata", "--locked", "--format-version", "1"], cwd=source)
+        metadata = run_command(["cargo", "metadata", "--locked", "--format-version", "1",
+                                "--manifest-path", "src-tauri/Cargo.toml"], cwd=source)
         ok = bool(metadata and metadata.get("exit_code") == 0)
         add("RUST-03", ok, f"cargo metadata exit={metadata.get('exit_code') if metadata else None}",
             "resolve the manifest before bundling")
@@ -314,9 +355,18 @@ def check_workflow(source: Path, workflow_path: Path) -> list[dict]:
 
     steps = workflow_steps(doc, raw)
     names = [step["name"] for step in steps]
+    engine_raw = engine_source(workflow_path)
+    engine_owned = "personal_build_engine.py" in raw and bool(engine_raw)
     required = RULES["workflow"]["required_step_names"]
-    missing = [name for name in required if not any(name == existing for existing in names)]
-    add("WF-04", not missing, f"missing steps: {missing or 'none'}", "restore the missing workflow steps")
+    if engine_owned:
+        states = re.findall(r"def state_([a-z0-9_]+)\(", engine_raw)
+        missing_states = [name for name in ENGINE_STATES if name not in states]
+        add("WF-04", not missing_states,
+            f"workflow delegates stages to engine; missing engine states: {missing_states or 'none'}",
+            "restore the missing engine states")
+    else:
+        missing = [name for name in required if not any(name == existing for existing in names)]
+        add("WF-04", not missing, f"missing steps: {missing or 'none'}", "restore the missing workflow steps")
 
     positions = {}
     for name in required:
@@ -343,9 +393,18 @@ def check_workflow(source: Path, workflow_path: Path) -> list[dict]:
         a, b = positions.get(left), positions.get(right)
         if a is None or b is None or a >= b:
             violations.append(f"{left} !< {right}")
-    add("WF-05", not violations, f"ordering violations: {violations or 'none'}", "restore the required step order")
+    if engine_owned:
+        states = re.findall(r"def state_([a-z0-9_]+)\(", engine_raw)
+        add("WF-05", states == ENGINE_STATES,
+            f"engine STATES order: {states or 'not found'}", "restore the engine stage order")
+    else:
+        add("WF-05", not violations, f"ordering violations: {violations or 'none'}", "restore the required step order")
 
-    always_names = set(RULES["workflow"]["always_steps"])
+    if engine_owned:
+        always_names = ["Verify source68 remained byte-identical", "Publish personal build summary",
+                        "Upload personal build evidence"]
+    else:
+        always_names = list(RULES["workflow"]["always_steps"])
     missing_always = [name for name in always_names
                       if not any(step["name"] == name and step["if"] and "always()" in str(step["if"])
                                  for step in steps)]
@@ -353,22 +412,39 @@ def check_workflow(source: Path, workflow_path: Path) -> list[dict]:
         "add if: always() so diagnostics survive failures")
 
     dependency_text = " ".join(step["run"] for step in steps if "dependencies" in step["name"].lower())
-    has_node_lock = "package-lock-only" in dependency_text and "npm ci" in dependency_text
-    has_rust_lock = ("generate-lockfile" in dependency_text or "Test-Path" in dependency_text)
-    has_cargo_fetch = "cargo fetch --locked" in dependency_text
+    if engine_owned:
+        has_node_lock = '"npm", "install", "--package-lock-only' in engine_raw and '"npm", "ci"' in engine_raw
+        has_rust_lock = '"cargo", "generate-lockfile' in engine_raw
+        has_cargo_fetch = '"cargo", "fetch", "--locked' in engine_raw
+        lock_evidence = "engine-owned lock sequence"
+    else:
+        has_node_lock = "package-lock-only" in dependency_text and "npm ci" in dependency_text
+        has_rust_lock = ("generate-lockfile" in dependency_text or "Test-Path" in dependency_text)
+        has_cargo_fetch = "cargo fetch --locked" in dependency_text
+        lock_evidence = "workflow lock sequence"
     add("WF-07", has_node_lock and has_rust_lock and has_cargo_fetch,
-        f"node_lock={has_node_lock} rust_lock={has_rust_lock} cargo_fetch={has_cargo_fetch}",
+        f"node_lock={has_node_lock} rust_lock={has_rust_lock} cargo_fetch={has_cargo_fetch}; {lock_evidence}",
         "generate temporary locks in the isolated copy, then run npm ci / cargo fetch --locked")
 
     direct_install = any(re.search(r"npm install(?!\s+--package-lock-only)", step["run"]) for step in steps)
+    if engine_owned:
+        direct_install = direct_install or bool(re.search(r'npm", "install"(?![^\n]{0,80}--package-lock-only)', engine_raw))
     add("WF-08", not direct_install,
         "npm install without --package-lock-only present" if direct_install else "no uncontrolled npm install",
         "only generate a lockfile with npm install --package-lock-only, then use npm ci")
 
     doctor_step = next((step for step in steps if "personal_build_doctor" in step["run"]), None)
-    add("WF-09", doctor_step is not None and "throw" in doctor_step["run"],
-        "doctor step present and fails closed" if doctor_step and "throw" in doctor_step["run"] else "doctor step missing or not fail-closed",
-        "add the doctor step before the build with a non-zero exit gate")
+    if engine_owned:
+        doctor_ok = ("personal_build_doctor.py" in engine_raw and "--final" in engine_raw
+                     and "READY_FOR_BUILD" in engine_raw)
+        add("WF-09", doctor_ok,
+            "doctor discovery/final invoked inside the engine with fail-closed READY_FOR_BUILD gate"
+            if doctor_ok else "engine does not invoke the doctor fail-closed",
+            "invoke personal_build_doctor.py --final inside the engine before TAURI_BUILD")
+    else:
+        add("WF-09", doctor_step is not None and "throw" in doctor_step["run"],
+            "doctor step present and fails closed" if doctor_step and "throw" in doctor_step["run"] else "doctor step missing or not fail-closed",
+            "add the doctor step before the build with a non-zero exit gate")
 
     add("WF-10", "personal-build" in raw and "preflight" in raw,
         "personal-build lane references preflight gating", "keep preflight out of the personal lane")
@@ -426,41 +502,62 @@ def check_security(source: Path, copy: Path, workflow_raw: str) -> list[dict]:
     return records
 
 
-def check_packaging(source: Path, workflow_raw: str) -> list[dict]:
+def check_packaging(source: Path, workflow_raw: str, engine_raw: str = "") -> list[dict]:
     records = []
     add = lambda cid, ok, ev, act="none": records.append(
         {"id": cid, "stage": "packaging", "passed": ok,
          "severity": "blocking" if not ok else "info",
          "evidence": ev, "recommended_action": act})
 
-    commands = RULES["commands"]
-    add("PKG-01", "tauri build" in workflow_raw and "--no-bundle" in workflow_raw,
-        "Tauri production build command present" if "tauri build" in workflow_raw else "build command missing")
-    add("PKG-02", "tauri bundle" in workflow_raw and "--bundles nsis" in workflow_raw,
-        "NSIS bundle command present" if "tauri bundle" in workflow_raw else "bundle command missing")
-    add("PKG-03", "src-tauri\\target\\x86_64-pc-windows-msvc\\release\\wsm-desktop.exe" in workflow_raw,
-        "expected executable path referenced" if "wsm-desktop.exe" in workflow_raw else "executable path not referenced")
-    add("PKG-04", "*setup.exe" in workflow_raw, "installer glob '*setup.exe' referenced" if "*setup.exe" in workflow_raw else "installer glob missing")
-    required_runtime = ["/S", "/D=", "uninstall.exe", "msedgewebview2.exe", "9222"]
-    missing_runtime = [token for token in required_runtime if token not in workflow_raw]
+    engine_owned = "personal_build_engine.py" in workflow_raw and bool(engine_raw)
+    if engine_owned:
+        add("PKG-01", '"run", "tauri", "build"' in engine_raw and "--no-bundle" in engine_raw,
+            "Tauri production build command present in engine" if '"run", "tauri", "build"' in engine_raw else "build command missing")
+        add("PKG-02", '"run", "tauri", "bundle"' in engine_raw and '"nsis"' in engine_raw,
+            "NSIS bundle command present in engine" if '"run", "tauri", "bundle"' in engine_raw else "bundle command missing")
+        add("PKG-03", "wsm-desktop.exe" in engine_raw,
+            "expected executable path referenced in engine" if "wsm-desktop.exe" in engine_raw else "executable path not referenced")
+        add("PKG-04", 'rglob("*.exe")' in engine_raw,
+            "installer glob '*.exe' referenced in engine" if 'rglob("*.exe")' in engine_raw else "installer glob missing")
+        required_runtime = ["/S", "install_dir", "uninstall.exe", "msedgewebview2.exe", "9222"]
+        missing_runtime = [token for token in required_runtime if token not in engine_raw]
+    else:
+        add("PKG-01", "tauri build" in workflow_raw and "--no-bundle" in workflow_raw,
+            "Tauri production build command present" if "tauri build" in workflow_raw else "build command missing")
+        add("PKG-02", "tauri bundle" in workflow_raw and "--bundles nsis" in workflow_raw,
+            "NSIS bundle command present" if "tauri bundle" in workflow_raw else "bundle command missing")
+        add("PKG-03", "src-tauri\\target\\x86_64-pc-windows-msvc\\release\\wsm-desktop.exe" in workflow_raw,
+            "expected executable path referenced" if "wsm-desktop.exe" in workflow_raw else "executable path not referenced")
+        add("PKG-04", "*setup.exe" in workflow_raw, "installer glob '*setup.exe' referenced" if "*setup.exe" in workflow_raw else "installer glob missing")
+        required_runtime = ["/S", "/D=", "uninstall.exe", "msedgewebview2.exe", "9222"]
+        missing_runtime = [token for token in required_runtime if token not in workflow_raw]
     add("PKG-05", not missing_runtime, f"missing runtime tokens: {missing_runtime or 'none'}",
         "add install/launch/uninstall/child-process checks")
     return records
 
 
-def check_artifacts(workflow_raw: str) -> list[dict]:
+def check_artifacts(workflow_raw: str, engine_raw: str = "") -> list[dict]:
     records = []
     add = lambda cid, ok, ev, act="none": records.append(
         {"id": cid, "stage": "artifacts", "passed": ok,
          "severity": "blocking" if not ok else "info",
          "evidence": ev, "recommended_action": act})
+    engine_owned = "personal_build_engine.py" in workflow_raw and bool(engine_raw)
     names = ["WP-Store-Manager-Personal-Unsigned-Setup.exe", "PERSONAL-BUILD-NOTICE.txt",
              "personal-build-gate.json", "personal-smoke-test.json",
              "webview2-runtime.json", "webview2-runtime.log"]
-    missing = [name for name in names if name not in workflow_raw]
+    if engine_owned:
+        missing = [name for name in names if name not in engine_raw and name not in workflow_raw]
+        doctor_artifacts = ("doctor-final.json" in engine_raw or "doctor-discovery.json" in engine_raw) \
+            and "personal-build-evidence" in workflow_raw
+        doctor_evidence = "engine writes doctor discovery/final JSON; workflow uploads personal-build-evidence" \
+            if doctor_artifacts else "doctor report not covered by engine evidence upload"
+    else:
+        missing = [name for name in names if name not in workflow_raw]
+        doctor_artifacts = "doctor-report.json" in workflow_raw and "doctor-report.md" in workflow_raw
+        doctor_evidence = "doctor report artifacts referenced" if doctor_artifacts else "doctor report not uploaded"
     add("ART-01", not missing, f"missing artifact names: {missing or 'none'}", "add the missing artifact paths")
-    add("ART-02", "doctor-report.json" in workflow_raw and "doctor-report.md" in workflow_raw,
-        "doctor report artifacts referenced" if "doctor-report.json" in workflow_raw else "doctor report not uploaded",
+    add("ART-02", doctor_artifacts, doctor_evidence,
         "upload doctor-report.json/.md/.log with the diagnostics")
     return records
 
@@ -476,6 +573,12 @@ def main() -> int:
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--strict-local", action="store_true",
                         help="treat unavailable local toolchains as blocking failures")
+    parser.add_argument("--final", action="store_true",
+                        help=(
+                            "final gate: lockfiles must already exist in the copy, locked "
+                            "metadata must run there, and no prerequisite may remain "
+                            "not_verified; verdict becomes READY_FOR_BUILD"
+                        ))
     args = parser.parse_args()
 
     evidence = args.evidence.resolve()
@@ -486,17 +589,41 @@ def main() -> int:
         log_lines.append(message)
         print(message)
 
+    if args.final:
+        missing_locks = [name for name in (RULES["expected"]["node_lockfiles"][0],
+                                           RULES["expected"]["cargo_lock"])
+                         if not (args.copy / name).is_file()]
+        if missing_locks:
+            report = {
+                "schema_version": RULES["schema_version"],
+                "generated_by": "personal_build_doctor.py",
+                "mode": "final",
+                "verdict": "BLOCKED_LOCAL",
+                "source": str(args.source.resolve()),
+                "copy": str(args.copy.resolve()),
+                "missing_lockfiles": missing_locks,
+                "counts": {"checks": 0, "passed": 0, "failed_blocking": 1, "not_verified": 0},
+                "failed": ["LOCKFILE-01"],
+                "not_verified": [],
+                "records": [],
+            }
+            args.evidence.mkdir(parents=True, exist_ok=True)
+            (args.evidence / "doctor-final.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            print(json.dumps({"verdict": "BLOCKED_LOCAL", "failed": ["LOCKFILE-01"]}))
+            return 1
+
     source_before = aggregate(manifest(args.source)) if args.source.is_dir() else None
     workflow_raw = args.workflow.read_text(encoding="utf-8", errors="replace") if args.workflow.is_file() else ""
+    engine_raw = engine_source(args.workflow)
 
     groups = [
         ("source", check_source(args.source, args.copy)),
-        ("node", check_node(args.source, args.copy, workflow_raw)),
-        ("rust", check_rust(args.source, args.copy, workflow_raw)),
+        ("node", check_node(args.source, args.copy, workflow_raw, engine_raw, args.final)),
+        ("rust", check_rust(args.source, args.copy, workflow_raw, engine_raw, args.final)),
         ("workflow", check_workflow(args.source, args.workflow)),
         ("security", check_security(args.source, args.copy, workflow_raw)),
-        ("packaging", check_packaging(args.source, workflow_raw)),
-        ("artifacts", check_artifacts(workflow_raw)),
+        ("packaging", check_packaging(args.source, workflow_raw, engine_raw)),
+        ("artifacts", check_artifacts(workflow_raw, engine_raw)),
     ]
 
     records = [record for _, items in groups for record in items]
@@ -519,7 +646,18 @@ def main() -> int:
     failed = [record for record in records if not record["passed"] and record["severity"] == "blocking"]
     warnings = [record for record in records if not record["passed"] and record["severity"] != "blocking"]
 
-    if any(record["id"] == "SRC-02" and not record["passed"] for record in records):
+    if args.final:
+        for record in records:
+            if record["stage"] in {"node", "rust"} and record["severity"] != "blocking" and not record["passed"]:
+                record["passed"] = False
+                record["severity"] = "blocking"
+                record["recommended_action"] = "resolve the prerequisite before building"
+        final_failed = [record for record in records if not record["passed"] and record["severity"] == "blocking"]
+        if final_failed:
+            verdict = "BLOCKED_LOCAL"
+        else:
+            verdict = "READY_FOR_BUILD"
+    elif any(record["id"] == "SRC-02" and not record["passed"] for record in records):
         verdict = "BLOCKED_SOURCE_CHANGE"
     elif any(record["stage"] == "security" and not record["passed"] for record in records):
         verdict = "BLOCKED_SECURITY"
@@ -569,8 +707,17 @@ def main() -> int:
     (evidence / "doctor-report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     (evidence / "doctor.log").write_text("\n".join(log_lines + ["", "Verdict: " + verdict]) + "\n", encoding="utf-8")
 
+    if args.final:
+        final_report = dict(report)
+        final_report["mode"] = "final"
+        final_report["verdict"] = verdict
+        final_report["counts"]["failed_blocking"] = len(final_failed)
+        final_report["failed"] = [record["id"] for record in final_failed]
+        final_report["not_verified"] = [record["id"] for record in records
+                                       if not record["passed"] and record["severity"] != "blocking"]
+        (args.evidence / "doctor-final.json").write_text(json.dumps(final_report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"verdict": verdict, "failed": report["failed"], "not_verified": report["not_verified"]}))
-    return 0 if verdict == "READY_FOR_WINDOWS_RUN" else 1
+    return 0 if verdict in {"READY_FOR_WINDOWS_RUN", "READY_FOR_BUILD"} else 1
 
 
 if __name__ == "__main__":

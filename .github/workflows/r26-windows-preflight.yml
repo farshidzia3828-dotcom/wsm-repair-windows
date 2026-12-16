@@ -384,14 +384,19 @@ jobs:
         run: |
           if ($env:TAURI_DEBUG_PID) { Stop-Process ([int]$env:TAURI_DEBUG_PID) -Force -ErrorAction SilentlyContinue }
           Get-Process wsm-desktop -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
   personal-build:
-    # Selected only when workflow_dispatch chooses target=personal-build. The
-    # preflight job is skipped in that mode, so `always()` is required to keep
-    # this job from being skipped along with its (skipped) dependency.
-    needs: r26-preflight
-    if: ${{ always() && inputs.target == 'personal-build' }}
+    # Personal/Internal lane. The engine owns every build stage; this job only
+    # provisions toolchains, invokes the engine once, and publishes evidence.
+    if: ${{ inputs.target == 'personal-build' }}
     runs-on: windows-2025
     timeout-minutes: 180
+    env:
+      SOURCE68: ${{ github.workspace }}\source68\wp-store-manager
+      BUILD_COPY: ${{ github.workspace }}\personal-build-copy
+      BUILD_EVIDENCE: ${{ github.workspace }}\personal-build-evidence
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -405,620 +410,64 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      - name: Record Rust toolchain
+        shell: pwsh
+        run: |
+          $cargo = Get-Command cargo -ErrorAction SilentlyContinue
+          $rustc = Get-Command rustc -ErrorAction SilentlyContinue
+          $rustup = Get-Command rustup -ErrorAction SilentlyContinue
+          if ($cargo) { & cargo --version } else { Write-Host 'cargo: not found' }
+          if ($rustc) { & rustc --version --verbose } else { Write-Host 'rustc: not found' }
+          if ($rustup) { & rustup show active-toolchain } else { Write-Host 'rustup: not found' }
+
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
 
-      - name: Initialize isolated build root
+      - name: Clean isolated build roots
         shell: pwsh
         run: |
-          $buildRoot = Join-Path $env:RUNNER_TEMP 'wsm-build\wp-store-manager'
-          New-Item -ItemType Directory -Force (Split-Path $buildRoot) | Out-Null
-          "BUILD_ROOT=$buildRoot" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
-          Write-Host "BUILD_ROOT=$buildRoot"
+          Remove-Item -Recurse -Force $env:BUILD_COPY -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force $env:BUILD_EVIDENCE -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $env:BUILD_EVIDENCE | Out-Null
 
-      # -------------------------------------------------------------------
-      # 1. Provenance baseline: recorded before anything can fail.
-      # -------------------------------------------------------------------
-      - name: Record source68 baseline hash
+      - name: Record source68 baseline
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force $env:EVIDENCE | Out-Null
-          Get-ChildItem $env:PLUGIN -Recurse -File | ForEach-Object {
-            $relative = $_.FullName.Substring($env:PLUGIN.Length + 1).Replace('\','/')
-            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
-            "$hash  $relative"
-          } | Sort-Object | Set-Content "$env:EVIDENCE\sha256-source-baseline.txt" -Encoding utf8
-          $before = (Get-FileHash "$env:EVIDENCE\sha256-source-baseline.txt" -Algorithm SHA256).Hash.ToLower()
-          Set-Content "$env:EVIDENCE\sha256-source-baseline.aggregate.txt" -Value $before -Encoding utf8
-          Write-Host "baseline aggregate: $before"
+          python -c "import os,sys,json; sys.path.insert(0,'qa-system'); import personal_build_engine as m; from pathlib import Path; d=Path(os.environ['BUILD_EVIDENCE']); d.mkdir(parents=True,exist_ok=True); src=Path(os.environ['SOURCE68']); man=m.manifest(src); h=m.aggregate(man); (d/'source68-baseline.json').write_text(json.dumps({'sha256':h,'files':len(man)},indent=2)+chr(10))"
 
-      # -------------------------------------------------------------------
-      # 2. Isolated copy + Personal-only configuration (WebView2 offline
-      #    installer, debug knobs stripped). The protected tree is never
-      #    written to; the copy lives in RUNNER_TEMP.
-      # -------------------------------------------------------------------
-      - name: Prepare isolated personal build copy
+      - name: Run Personal build engine
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force $env:EVIDENCE | Out-Null
-          python "$env:GITHUB_WORKSPACE\qa-system\prepare_personal_build.py" `
-            --source "$env:PLUGIN" `
-            --output "$env:BUILD_ROOT" `
-            --mode offlineInstaller `
-            --report "$env:EVIDENCE\personal-build-config.json"
-          if ($LASTEXITCODE -ne 0) { throw 'Personal build copy preparation failed; no installer will be produced' }
+          python qa-system/personal_build_engine.py --source "$env:SOURCE68" --copy "$env:BUILD_COPY" --evidence "$env:BUILD_EVIDENCE"
 
-      - name: Audit production configuration
-        shell: pwsh
-        run: |
-          python "$env:GITHUB_WORKSPACE\qa-system\verify_personal_build_config.py" `
-            --project "$env:BUILD_ROOT" `
-            --source "$env:PLUGIN" `
-            --expect-mode offlineInstaller `
-            --baseline "$env:EVIDENCE\personal-build-config.json" `
-            --output "$env:EVIDENCE\personal-config-audit.json"
-          if ($LASTEXITCODE -ne 0) { throw 'Production configuration audit failed; no installer will be produced' }
-
-      # -------------------------------------------------------------------
-      # 3. Project-specific doctor: no build unless every local check passes.
-      # -------------------------------------------------------------------
-      - name: Personal Build Doctor
-        shell: pwsh
-        run: |
-          python -m pip install --disable-pip-version-check pyyaml==6.0.3
-          New-Item -ItemType Directory -Force $env:EVIDENCE\personal-build | Out-Null
-          python "$env:GITHUB_WORKSPACE\qa-system\personal_build_doctor.py" `
-            --source "$env:PLUGIN" `
-            --copy "$env:BUILD_ROOT" `
-            --workflow "$env:GITHUB_WORKSPACE\.github\workflows\r26-windows-preflight.yml" `
-            --evidence "$env:EVIDENCE\personal-build"
-          if ($LASTEXITCODE -ne 0) { throw 'Personal Build Doctor did not return READY_FOR_WINDOWS_RUN; build aborted' }
-
-      # -------------------------------------------------------------------
-      # 4. Dependencies: generate a temporary lock only when none exists.
-      # -------------------------------------------------------------------
-      - name: Install locked dependencies
-        shell: pwsh
-        working-directory: ${{ runner.temp }}\wsm-build\wp-store-manager
-        run: |
-          $diag = @{}
-          $diag.node_version = (node --version)
-          $diag.npm_version = (npm --version)
-          $lockMode = 'existing'
-          if (Test-Path package-lock.json) {
-            npm ci --no-audit --no-fund
-          } else {
-            $lockMode = 'generated'
-            npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-            if ($LASTEXITCODE -ne 0) { throw 'Temporary package-lock generation failed' }
-            $lock = Get-Content package-lock.json -Raw | ConvertFrom-Json
-            $diag.lockfileVersion = $lock.lockfileVersion
-            $diag.dependencyCount = @($lock.packages.PSObject.Properties).Count
-            npm ci --no-audit --no-fund
-          }
-          if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
-          $diag.lock_mode = $lockMode
-          $diag.package_lock_sha256 = (Get-FileHash package-lock.json -Algorithm SHA256).Hash.ToLower()
-          $diag.package_lock_path = (Resolve-Path package-lock.json).Path
-
-          $diag.cargo_version = (cargo --version)
-          $diag.rustc_version = (rustc --version)
-          $rustLockMode = 'existing'
-          if (Test-Path src-tauri/Cargo.lock) {
-            cargo fetch --locked
-            if ($LASTEXITCODE -ne 0) { throw 'cargo fetch --locked failed' }
-          } else {
-            $rustLockMode = 'generated'
-            cargo generate-lockfile
-            if ($LASTEXITCODE -ne 0) { throw 'cargo generate-lockfile failed' }
-            cargo metadata --locked --format-version 1
-            if ($LASTEXITCODE -ne 0) { throw 'cargo metadata --locked failed' }
-            cargo fetch --locked
-            if ($LASTEXITCODE -ne 0) { throw 'cargo fetch --locked failed' }
-          }
-          $diag.rust_lock_mode = $rustLockMode
-          $diag.cargo_lock_sha256 = (Get-FileHash src-tauri/Cargo.lock -Algorithm SHA256).Hash.ToLower()
-          $diag.cargo_lock_path = (Resolve-Path src-tauri/Cargo.lock).Path
-          $diag.captured_at_utc = (Get-Date).ToUniversalTime().ToString('o')
-          New-Item -ItemType Directory -Force $env:EVIDENCE\personal-build | Out-Null
-          $diag | ConvertTo-Json -Depth 4 | Set-Content $env:EVIDENCE\personal-build\dependency-locks.json
-
-      - name: Build production executable without bundles
-        id: personal_build_app
-        shell: pwsh
-        working-directory: ${{ runner.temp }}\wsm-build\wp-store-manager
-        run: |
-          npm run tauri build -- --target x86_64-pc-windows-msvc --no-bundle
-          if ($LASTEXITCODE -ne 0) { throw 'Production Tauri build failed' }
-          $exe = Join-Path $env:BUILD_ROOT 'src-tauri\target\x86_64-pc-windows-msvc\release\wsm-desktop.exe'
-          if (-not (Test-Path $exe)) { throw 'Production executable missing' }
-          "EXE=$exe" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
-
-      # -------------------------------------------------------------------
-      # 4. Static functional and security gate (no runtime required yet).
-      # -------------------------------------------------------------------
-      - name: Static functional and security gate
-        id: personal_gate
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force $env:EVIDENCE | Out-Null
-          python "$env:GITHUB_WORKSPACE\qa-system\personal_build_gate.py" `
-            --exe "$env:EXE" --project "$env:BUILD_ROOT" `
-            --output "$env:EVIDENCE\personal-build-gate.json" `
-            --static-only --allow-unverified-interactive
-          if ($LASTEXITCODE -ne 0) { throw 'Personal build gate failed; installer must not be produced' }
-
-      # -------------------------------------------------------------------
-      # 5. NSIS bundle. Tauri embeds the WebView2 offline installer, so the
-      #    produced package provisions the runtime on first launch.
-      # -------------------------------------------------------------------
-      - name: Bundle unsigned NSIS installer
-        id: personal_bundle
-        if: steps.personal_gate.outcome == 'success'
-        shell: pwsh
-        working-directory: ${{ runner.temp }}\wsm-build\wp-store-manager
-        run: |
-          npm run tauri bundle -- --target x86_64-pc-windows-msvc --bundles nsis
-          if ($LASTEXITCODE -ne 0) { throw 'Tauri NSIS bundle failed' }
-          $bundleDir = Join-Path $env:BUILD_ROOT 'src-tauri\target\x86_64-pc-windows-msvc\release\bundle\nsis'
-          $setup = Get-ChildItem $bundleDir -Recurse -Filter '*setup.exe' | Select-Object -First 1
-          if (-not $setup) { throw 'NSIS setup.exe missing' }
-          New-Item -ItemType Directory -Force $env:EVIDENCE | Out-Null
-          $target = Join-Path $env:EVIDENCE 'WP-Store-Manager-Personal-Unsigned-Setup.exe'
-          Copy-Item $setup.FullName $target -Force
-          "SETUP=$target" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
-          Get-FileHash $target -Algorithm SHA256 | Select-Object -ExpandProperty Hash | Set-Content (Join-Path $env:EVIDENCE 'personal-installer-sha256.txt') -Encoding utf8
-          $size = (Get-Item $target).Length
-          Set-Content (Join-Path $env:EVIDENCE 'personal-installer-size.txt') -Value $size -Encoding utf8
-          @{ bundled = $true; path = $target; size = $size; sha256 = (Get-FileHash $target -Algorithm SHA256).Hash.ToLower(); webview_install_mode = 'offlineInstaller' } |
-            ConvertTo-Json | Set-Content (Join-Path $env:EVIDENCE 'personal-bundle-result.json') -Encoding utf8
-          Write-Host "installer: $target ($size bytes)"
-
-      - name: Checkpoint installer artifact
-        if: steps.personal_bundle.outcome == 'success'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force $env:EVIDENCE\personal-build | Out-Null
-          Copy-Item $env:SETUP $env:EVIDENCE\personal-build\WP-Store-Manager-Personal-Unsigned-Setup.exe -Force
-          $checkpoint = Get-Item $env:EVIDENCE\personal-build\WP-Store-Manager-Personal-Unsigned-Setup.exe
-          @{ path = $checkpoint.FullName; size = $checkpoint.Length; sha256 = (Get-FileHash $checkpoint.FullName -Algorithm SHA256).Hash.ToLower(); checkpointed_at_utc = (Get-Date).ToUniversalTime().ToString('o') } |
-            ConvertTo-Json | Set-Content $env:EVIDENCE\personal-build\installer-checkpoint.json -Encoding utf8
-          Write-Host "checkpoint: $($checkpoint.Length) bytes, sha256 $(Get-FileHash $checkpoint.FullName -Algorithm SHA256).Hash"
-
-      # -------------------------------------------------------------------
-      # 6. Install and verify the runtime the installer carries.
-      # -------------------------------------------------------------------
-      - name: Install personal installer
-        id: personal_install
-        if: steps.personal_bundle.outcome == 'success'
-        shell: pwsh
-        run: |
-          $setup = $env:SETUP
-          $installDir = Join-Path $env:RUNNER_TEMP 'wsm-personal-smoke'
-          if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
-          New-Item -ItemType Directory -Force $installDir | Out-Null
-          $p = Start-Process $setup -ArgumentList '/S', "/D=$installDir" -Wait -PassThru
-          $installExitCode = $p.ExitCode
-          if ($installExitCode -ne 0) { throw "Personal installer failed with exit code $installExitCode" }
-          $exe = Join-Path $installDir 'wsm-desktop.exe'
-          if (-not (Test-Path $exe)) { throw 'Installed executable missing' }
-          $installedExe = Get-Item $exe
-          @{
-            installed = $true
-            install_dir = $installDir
-            exe = $exe
-            size = $installedExe.Length
-            installer_exit_code = $installExitCode
-            installed_at_utc = (Get-Date).ToUniversalTime().ToString('o')
-          } | ConvertTo-Json | Set-Content (Join-Path $env:EVIDENCE 'personal-install-result.json') -Encoding utf8
-          Write-Host "installed to $exe ($($installedExe.Length) bytes)"
-
-      - name: Verify WebView2 runtime after install
-        id: personal_webview2
-        if: steps.personal_install.outcome == 'success'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force $env:EVIDENCE\personal-build | Out-Null
-          $install = Get-Content (Join-Path $env:EVIDENCE 'personal-install-result.json') -Raw | ConvertFrom-Json
-          pwsh -NoProfile -NonInteractive -File "$env:GITHUB_WORKSPACE\qa-system\webview2_runtime_diagnostic.ps1" `
-            -InstallerPath $env:SETUP `
-            -InstallDir $install.install_dir `
-            -InstallerExitCode $install.installer_exit_code `
-            -OutputDir "$env:EVIDENCE\personal-build" `
-            -LogPath "$env:EVIDENCE\personal-build\webview2-runtime.log"
-          if ($LASTEXITCODE -eq 0) {
-            'SOK' | Set-Content (Join-Path $env:EVIDENCE 'personal-webview2-verified.txt') -Encoding utf8
-            Write-Host 'WebView2 runtime verified after install.'
-          } else {
-            'NOT-VERIFIED' | Set-Content (Join-Path $env:EVIDENCE 'personal-webview2-verified.txt') -Encoding utf8
-            Write-Host 'WebView2 runtime was not detected after install; continuing to smoke test so the failure is recorded.'
-          }
-
-      # -------------------------------------------------------------------
-      # 7. Launch, runtime isolation and functional smoke test.
-      # -------------------------------------------------------------------
-      - name: Launch and smoke test
-        id: personal_smoke
-        if: steps.personal_install.outcome == 'success'
-        shell: pwsh
-        run: |
-          $install = Get-Content (Join-Path $env:EVIDENCE 'personal-install-result.json') -Raw | ConvertFrom-Json
-          $exe = $install.exe
-          $csharp = @(
-            'using System;',
-            'using System.Runtime.InteropServices;',
-            'using System.Text;',
-            'public static class WinCount {',
-            '  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);',
-            '  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lp, IntPtr lParam);',
-            '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);',
-            '  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);',
-            '  [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);',
-            '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);',
-            '  public static int CountForPid(uint target) {',
-            '    int n = 0;',
-            '    EnumWindows((hWnd, l) => { uint p; GetWindowThreadProcessId(hWnd, out p); if (p == target && IsWindowVisible(hWnd)) n++; return true; }, IntPtr.Zero);',
-            '    return n;',
-            '  }',
-            '  public static string[] TitlesForPid(uint target) {',
-            '    var list = new System.Collections.Generic.List<string>();',
-            '    EnumWindows((hWnd, l) => {',
-            '      uint p; GetWindowThreadProcessId(hWnd, out p);',
-            '      if (p == target && IsWindowVisible(hWnd)) {',
-            '        int len = GetWindowTextLength(hWnd);',
-            '        if (len > 0) {',
-            '          var sb = new StringBuilder(len + 1);',
-            '          GetWindowText(hWnd, sb, sb.Capacity);',
-            '          if (sb.Length > 0) list.Add(sb.ToString());',
-            '        }',
-            '      }',
-            '      return true;',
-            '    }, IntPtr.Zero);',
-            '    return list.ToArray();',
-            '  }',
-            '}'
-          ) -join "`n"
-          $windowsKnown = $false
-          try { Add-Type -TypeDefinition $csharp -ErrorAction Stop; $windowsKnown = $true } catch { Write-Host "window enumeration unavailable: $($_.Exception.Message)" }
-
-          function Test-TcpPort {
-            param([int]$Port)
-            $client = New-Object System.Net.Sockets.TcpClient
-            try {
-              $async = $client.BeginConnect('127.0.0.1', $Port, $null, $null)
-              if ($async.AsyncWaitHandle.WaitOne(2000)) { try { $client.EndConnect($async); return $true } catch { return $false } }
-              return $false
-            } catch { return $false } finally { $client.Close() }
-          }
-
-          $app = Start-Process -FilePath $exe -PassThru
-          $alive = $false
-          for ($i = 0; $i -lt 30; $i++) {
-            Start-Sleep -Seconds 1
-            if (-not $app.HasExited) { $alive = $true; break }
-          }
-          if (-not $alive) {
-            @{
-              passed = $false
-              app_alive = $false
-              webview2_child_count = 0
-              webview2_child_path = $null
-              port_9222_listening = $false
-              visible_top_level_windows = 0
-              window_titles = @()
-              pos_window_seen = $false
-              attendance_window_seen = $false
-              api_endpoint = 'not checked (application exited)'
-            } | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $env:EVIDENCE 'personal-smoke-test.json') -Encoding utf8
-            throw 'Installed application exited immediately'
-          }
-          Start-Sleep -Seconds 5
-          $children = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ParentProcessId -eq $app.Id })
-          $childCount = $children.Count
-          $childPath = if ($childCount -gt 0) { $children[0].ExecutablePath } else { $null }
-          $cdp = Test-TcpPort -Port 9222
-          $windowCount = -1
-          $titles = @()
-          if ($windowsKnown) {
-            try { $windowCount = [WinCount]::CountForPid([uint32]$app.Id) } catch { $windowCount = -1 }
-            try { $titles = @([WinCount]::TitlesForPid([uint32]$app.Id)) } catch { $titles = @() }
-          }
-          $posSeen = @($titles | Where-Object { $_ -match 'POS|پاش|براش' }).Count -gt 0
-          $attendanceSeen = @($titles | Where-Object { $_ -match 'Attendance|حضور|حضر' }).Count -gt 0
-          $apiStatus = $null
-          try {
-            Invoke-RestMethod -Uri 'https://rointansupplement.ir/wp-json/wsm/v1/' -TimeoutSec 20 | Out-Null
-            $apiStatus = 'reachable (HTTP 200)'
-          } catch {
-            $code = $null
-            if ($_.Exception.Response) { try { $code = [int]$_.Exception.Response.StatusCode } catch { } }
-            $apiStatus = if ($code) { "reachable (HTTP $code)" } else { "unreachable: $($_.Exception.Message)" }
-          }
-          $corePassed = [bool]($alive -and $childCount -gt 0 -and -not $cdp -and (-not $windowsKnown -or $windowCount -gt 0) -and $apiStatus -like 'reachable*')
-          @{
-            passed = $corePassed
-            app_alive = $alive
-            webview2_child_count = $childCount
-            webview2_child_path = $childPath
-            port_9222_listening = $cdp
-            visible_top_level_windows = $windowCount
-            window_titles = @($titles)
-            pos_window_seen = $posSeen
-            attendance_window_seen = $attendanceSeen
-            api_endpoint = $apiStatus
-            launched_at_utc = (Get-Date).ToUniversalTime().ToString('o')
-          } | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $env:EVIDENCE 'personal-smoke-test.json') -Encoding utf8
-          Write-Host ((Get-Content (Join-Path $env:EVIDENCE 'personal-smoke-test.json') -Raw) | ConvertFrom-Json)
-          if ($cdp) { throw 'CDP/debug listener detected on 127.0.0.1:9222' }
-          Write-Host "launch checks: alive=$alive webview2_children=$childCount windows=$windowCount api=$apiStatus"
-          Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
-
-      - name: Verify no CDP/debug listener
-        id: personal_cdp
-        if: steps.personal_install.outcome == 'success'
-        shell: pwsh
-        run: |
-          $cdp = $false
-          $client = New-Object System.Net.Sockets.TcpClient
-          try {
-            $async = $client.BeginConnect('127.0.0.1', 9222, $null, $null)
-            if ($async.AsyncWaitHandle.WaitOne(2000)) { try { $client.EndConnect($async); $cdp = $true } catch { $cdp = $false } }
-          } catch { $cdp = $false } finally { $client.Close() }
-          @{ port_9222_listening = $cdp; checked_at_utc = (Get-Date).ToUniversalTime().ToString('o') } |
-            ConvertTo-Json | Set-Content $env:EVIDENCE\personal-cdp-check.json -Encoding utf8
-          if ($cdp) { throw 'CDP/debug listener detected on 127.0.0.1:9222' }
-          Write-Host 'No listener on 127.0.0.1:9222.'
-
-      # -------------------------------------------------------------------
-      # 8. Uninstall.
-      # -------------------------------------------------------------------
-      - name: Uninstall personal installer
-        id: personal_uninstall
-        if: steps.personal_install.outcome == 'success'
-        shell: pwsh
-        run: |
-          $install = Get-Content (Join-Path $env:EVIDENCE 'personal-install-result.json') -Raw | ConvertFrom-Json
-          $installDir = $install.install_dir
-          $exe = Join-Path $installDir 'wsm-desktop.exe'
-          $uninstaller = Get-ChildItem $installDir -Recurse -Filter 'uninstall.exe' | Select-Object -First 1
-          if (-not $uninstaller) { throw 'Uninstaller not found in install directory' }
-          $u = Start-Process $uninstaller.FullName -ArgumentList '/S' -Wait -PassThru
-          if ($u.ExitCode -ne 0) { throw "Uninstaller failed with exit code $($u.ExitCode)" }
-          Start-Sleep -Seconds 5
-          if (Test-Path $exe) { throw 'Installed executable still present after uninstall' }
-          @{
-            uninstalled = $true
-            install_dir = $installDir
-            uninstaller = $uninstaller.FullName
-            exit_code = $u.ExitCode
-            uninstalled_at_utc = (Get-Date).ToUniversalTime().ToString('o')
-          } | ConvertTo-Json | Set-Content (Join-Path $env:EVIDENCE 'personal-uninstall-result.json') -Encoding utf8
-
-      # -------------------------------------------------------------------
-      # 9. Status classification (never deletes the installer).
-      # -------------------------------------------------------------------
-      - name: Classify personal build status
-        id: personal_status
-        if: always()
-        shell: pwsh
-        run: |
-          $evidence = $env:EVIDENCE
-          $installer = Join-Path $evidence 'WP-Store-Manager-Personal-Unsigned-Setup.exe'
-          $status = 'BLOCKED-BUILD'
-          $reasons = @()
-          $criteria = @()
-          $installerInfo = $null
-          if (Test-Path $installer) {
-            $installerInfo = [ordered]@{
-              path = $installer
-              size = (Get-Item $installer).Length
-              sha256 = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower()
-            }
-          }
-          $bundle = $null
-          if (Test-Path (Join-Path $evidence 'personal-bundle-result.json')) {
-            $bundle = Get-Content (Join-Path $evidence 'personal-bundle-result.json') -Raw | ConvertFrom-Json
-          }
-          $install = $null
-          if (Test-Path (Join-Path $evidence 'personal-install-result.json')) {
-            $install = Get-Content (Join-Path $evidence 'personal-install-result.json') -Raw | ConvertFrom-Json
-          }
-          $smoke = $null
-          if (Test-Path (Join-Path $evidence 'personal-smoke-test.json')) {
-            $smoke = Get-Content (Join-Path $evidence 'personal-smoke-test.json') -Raw | ConvertFrom-Json
-          }
-          $runtime = $null
-          if (Test-Path "$evidence\personal-build\webview2-runtime.json") {
-            $runtime = Get-Content "$evidence\personal-build\webview2-runtime.json" -Raw | ConvertFrom-Json
-          }
-          $uninstall = $null
-          if (Test-Path (Join-Path $evidence 'personal-uninstall-result.json')) {
-            $uninstall = Get-Content (Join-Path $evidence 'personal-uninstall-result.json') -Raw | ConvertFrom-Json
-          }
-          $drift = 'unknown'
-          if (Test-Path (Join-Path $evidence 'sha256-source-after.txt')) {
-            $after = (Get-FileHash (Join-Path $evidence 'sha256-source-after.txt') -Algorithm SHA256).Hash.ToLower()
-            $before = $null
-            if (Test-Path (Join-Path $evidence 'sha256-source-baseline.aggregate.txt')) {
-              $before = (Get-Content (Join-Path $evidence 'sha256-source-baseline.aggregate.txt') -Raw).Trim().ToLower()
-            }
-            $drift = if ($before -and $after -eq $before) { 'unchanged' } else { 'changed' }
-          }
-
-          $criteria += [ordered]@{ name = 'production_tauri_build'; passed = [bool]$bundle }
-          $criteria += [ordered]@{ name = 'nsis_bundle'; passed = [bool]$installerInfo }
-          $criteria += [ordered]@{ name = 'install_succeeded'; passed = [bool]$install }
-          $criteria += [ordered]@{ name = 'webview2_present_after_install'; passed = [bool]($runtime -and $runtime.executable_path) }
-          $criteria += [ordered]@{ name = 'launch_succeeded'; passed = [bool]($smoke -and $smoke.passed) }
-          $criteria += [ordered]@{ name = 'webview2_child_process'; passed = [bool]($smoke -and $smoke.webview2_child_count -gt 0) }
-          $criteria += [ordered]@{ name = 'port_9222_absent'; passed = [bool]($smoke -and -not $smoke.port_9222_listening) }
-          $criteria += [ordered]@{ name = 'main_window'; passed = [bool]($smoke -and $smoke.visible_top_level_windows -gt 0) }
-          $criteria += [ordered]@{ name = 'pos_window_smoke'; passed = [bool]($smoke -and $smoke.pos_window_seen) }
-          $criteria += [ordered]@{ name = 'attendance_window_smoke'; passed = [bool]($smoke -and $smoke.attendance_window_seen) }
-          $criteria += [ordered]@{ name = 'uninstall_succeeded'; passed = [bool]($uninstall -and $uninstall.uninstalled) }
-          $criteria += [ordered]@{ name = 'source68_unchanged'; passed = ($drift -eq 'unchanged') }
-
-          $core = @($criteria | Where-Object { $_.name -notin @('pos_window_smoke','attendance_window_smoke') })
-          $coreFailed = @($core | Where-Object { -not $_.passed })
-          $interactivePassed = @($criteria | Where-Object { $_.name -in @('pos_window_smoke','attendance_window_smoke') -and $_.passed }).Count -eq 2
-          if ($coreFailed.Count -eq 0 -and $interactivePassed) {
-            $status = 'USABLE'
-          } elseif ($coreFailed.Count -eq 0) {
-            $status = 'BLOCKED-INTERACTIVE'
-            $reasons += 'login-gated POS and attendance windows were not exercised (no owner credentials)'
-          } else {
-            $status = 'BLOCKED'
-            $reasons += 'failed criteria: ' + (($coreFailed | ForEach-Object { $_.name }) -join ', ')
-          }
-          @{
-            status = $status
-            reasons = @($reasons)
-            generated_at_utc = (Get-Date).ToUniversalTime().ToString('o')
-            installer = $installerInfo
-            bundle = if ($bundle) { [ordered]@{ size = $bundle.size; sha256 = $bundle.sha256; webview_install_mode = $bundle.webview_install_mode } } else { $null }
-            webview2 = if ($runtime) { [ordered]@{ path = $runtime.executable_path; version = $runtime.file_version; authenticode = $runtime.authenticode.status } } else { $null }
-            smoke = if ($smoke) { [ordered]@{ passed = $smoke.passed; child_count = $smoke.webview2_child_count; port_9222 = $smoke.port_9222_listening; windows = $smoke.visible_top_level_windows; api = $smoke.api_endpoint; pos_window = $smoke.pos_window_seen; attendance_window = $smoke.attendance_window_seen } } else { $null }
-            uninstall = if ($uninstall) { [ordered]@{ exit_code = $uninstall.exit_code } } else { $null }
-            source68_drift = $drift
-            criteria = @($criteria)
-          } | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $evidence 'personal-build-status.json') -Encoding utf8
-          Write-Host "personal status: $status"
-          Write-Host (Get-Content (Join-Path $evidence 'personal-build-status.json') -Raw)
-          if ($status -ne 'USABLE') { throw "Personal build status is $status; see personal-build-status.json" }
-
-      # 10. Post-failure diagnostics that must never mask the primary cause.
-      # -------------------------------------------------------------------
       - name: Verify source68 remained byte-identical
         if: always()
         shell: pwsh
         run: |
-          if (-not (Test-Path (Join-Path $env:EVIDENCE 'sha256-source-baseline.txt'))) {
-            Set-Content (Join-Path $env:EVIDENCE 'source68-verification.txt') -Value 'baseline unavailable; source68 not re-hashed' -Encoding utf8
-            exit 0
-          }
-          Get-ChildItem $env:PLUGIN -Recurse -File | ForEach-Object {
-            $relative = $_.FullName.Substring($env:PLUGIN.Length + 1).Replace('\','/')
-            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
-            "$hash  $relative"
-          } | Sort-Object | Set-Content (Join-Path $env:EVIDENCE 'sha256-source-after.txt') -Encoding utf8
-          $before = (Get-FileHash (Join-Path $env:EVIDENCE 'sha256-source-baseline.txt') -Algorithm SHA256).Hash.ToLower()
-          $after = (Get-FileHash (Join-Path $env:EVIDENCE 'sha256-source-after.txt') -Algorithm SHA256).Hash.ToLower()
-          if ($before -ne $after) { throw 'source68/wp-store-manager changed during the personal build' }
-          Write-Host "source68 unchanged: $before"
+          python -c "import os,sys,json; sys.path.insert(0,'qa-system'); import personal_build_engine as m; from pathlib import Path; src=Path(os.environ['SOURCE68']); h=m.aggregate(m.manifest(src)); baseline=json.loads((Path(os.environ['BUILD_EVIDENCE'])/'source68-baseline.json').read_text(encoding='utf-8')); print('source68 aggregate: '+h); assert h==baseline['sha256'], 'source68 changed during the personal build'"
 
-      - name: Append personal build diagnostic summary
+      - name: Publish personal build summary
         if: always()
         shell: pwsh
         run: |
-          $lines = @()
-          $lines += '## Personal/Internal build'
-          $lines += ''
-          if (Test-Path "$env:EVIDENCE\personal-build-status.json") {
-            $s = Get-Content "$env:EVIDENCE\personal-build-status.json" -Raw | ConvertFrom-Json
-            $lines += ('- Status: **' + $s.status + '**')
-            $lines += ('- Reasons: ' + (@($s.reasons) -join '; '))
-            $lines += ('- Installer: ' + $(if ($s.installer) { $s.installer.path + '; size=' + $s.installer.size + '; sha256=' + $s.installer.sha256 } else { 'not produced' }))
-            $lines += ('- WebView2: ' + $(if ($s.webview2) { 'path=' + $s.webview2.path + '; version=' + $s.webview2.version } else { 'not detected after install' }))
-            $lines += ('- Smoke: ' + $(if ($s.smoke) { 'passed=' + $s.smoke.passed + '; children=' + $s.smoke.child_count + '; 9222=' + $s.smoke.port_9222 + '; windows=' + $s.smoke.windows + '; api=' + $s.smoke.api } else { 'not reached' }))
-            $lines += ('- Uninstall exit code: ' + $(if ($s.uninstall) { $s.uninstall.exit_code } else { 'not reached' }))
-            $lines += ('- source68 drift: ' + $s.source68_drift)
-            foreach ($c in @($s.criteria)) { $lines += ('- criterion ' + $c.name + ': ' + $(if ($c.passed) { 'pass' } else { 'fail' })) }
+          $report = Join-Path $env:BUILD_EVIDENCE 'personal-build-engine-report.md'
+          if (Test-Path $report) {
+            Get-Content $report -Raw | Add-Content $env:GITHUB_STEP_SUMMARY
           } else {
-            $lines += '- Status: not classified (build did not reach classification)'
+            Add-Content $env:GITHUB_STEP_SUMMARY "`nPersonal build engine did not produce a report.`n"
           }
-          $lines += ('- source68 baseline aggregate: ' + $(if (Test-Path "$env:EVIDENCE\sha256-source-baseline.aggregate.txt") { (Get-Content "$env:EVIDENCE\sha256-source-baseline.aggregate.txt" -Raw).Trim() } else { 'unavailable' }))
-          $lines += ('- source68 after aggregate: ' + $(if (Test-Path "$env:EVIDENCE\sha256-source-after.txt") { (Get-FileHash "$env:EVIDENCE\sha256-source-after.txt" -Algorithm SHA256).Hash.ToLower() } else { 'unavailable' }))
-          if ($env:GITHUB_STEP_SUMMARY) { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ($lines -join "`n") -Encoding utf8 }
-          Write-Host ($lines -join "`n")
+          $state = Join-Path $env:BUILD_EVIDENCE 'personal-build-engine-state.json'
+          if (Test-Path $state) {
+            $status = (Get-Content $state -Raw | ConvertFrom-Json).status
+            Add-Content $env:GITHUB_STEP_SUMMARY "`n`nEngine status: $status`n"
+          }
 
-      - name: Upload personal build diagnostics
+      - name: Upload personal build evidence
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@v4
         with:
-          name: wp-store-manager-personal-diagnostics
-          path: |
-            ${{ env.EVIDENCE }}/personal-build-config.json
-            ${{ env.EVIDENCE }}/personal-config-audit.json
-            ${{ env.EVIDENCE }}/personal-build-gate.json
-            ${{ env.EVIDENCE }}/personal-install-result.json
-            ${{ env.EVIDENCE }}/personal-smoke-test.json
-            ${{ env.EVIDENCE }}/personal-uninstall-result.json
-            ${{ env.EVIDENCE }}/personal-build-status.json
-            ${{ env.EVIDENCE }}/personal-build/doctor-report.json
-            ${{ env.EVIDENCE }}/personal-build/doctor-report.md
-            ${{ env.EVIDENCE }}/personal-build/doctor.log
-            ${{ env.EVIDENCE }}/personal-build/dependency-locks.json
-            ${{ env.EVIDENCE }}/personal-build/installer-checkpoint.json
-            ${{ env.EVIDENCE }}/personal-cdp-check.json
-            ${{ env.EVIDENCE }}/personal-build/webview2-runtime.json
-            ${{ env.EVIDENCE }}/personal-build/webview2-runtime.log
-            ${{ env.EVIDENCE }}/sha256-source-baseline.txt
-            ${{ env.EVIDENCE }}/sha256-source-after.txt
+          name: personal-build-evidence
+          path: personal-build-evidence/
           if-no-files-found: warn
-          retention-days: 7
-
-      - name: Write personal build notice
-        if: steps.personal_bundle.outcome == 'success'
-        shell: pwsh
-        run: |
-          $evidence = $env:EVIDENCE
-          $installer = Join-Path $evidence 'WP-Store-Manager-Personal-Unsigned-Setup.exe'
-          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower()
-          $bytes = (Get-Item $installer).Length
-          $version = (Get-Content "$env:BUILD_ROOT\src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json).version
-          $status = 'BLOCKED'
-          if (Test-Path "$evidence\personal-build-status.json") {
-            $status = (Get-Content "$evidence\personal-build-status.json" -Raw | ConvertFrom-Json).status
-          }
-          $runtime = $null
-          if (Test-Path "$evidence\personal-build\webview2-runtime.json") {
-            $runtime = Get-Content "$evidence\personal-build\webview2-runtime.json" -Raw | ConvertFrom-Json
-          }
-          $drift = 'unknown'
-          if (Test-Path (Join-Path $evidence 'sha256-source-after.txt') -and (Test-Path (Join-Path $evidence 'sha256-source-baseline.txt'))) {
-            $beforeHash = (Get-FileHash (Join-Path $evidence 'sha256-source-baseline.txt') -Algorithm SHA256).Hash.ToLower()
-            $afterHash = (Get-FileHash (Join-Path $evidence 'sha256-source-after.txt') -Algorithm SHA256).Hash.ToLower()
-            $drift = if ($beforeHash -eq $afterHash) { 'unchanged' } else { 'changed' }
-          }
-          $lines = @(
-            'WP STORE MANAGER DESKTOP - PERSONAL / INTERNAL BUILD',
-            '',
-            'This build is for personal use by the owner on a single club workstation.',
-            'It is not a public or commercial release and must not be redistributed.',
-            '',
-            '- Package: WP-Store-Manager-Personal-Unsigned-Setup.exe',
-            '- Version: ' + $version,
-            '- Size (bytes): ' + $bytes,
-            '- SHA256: ' + $hash,
-            '- Signature: unsigned (no publisher certificate)',
-            '- SmartScreen: Windows may show an unknown-publisher warning;',
-            '  verify the SHA256 above before installing.',
-            '- WebView2 provisioning: the installer embeds the Microsoft',
-            '  WebView2 Evergreen offline installer and installs it automatically',
-            '  when the runtime is missing or below minimumWebview2Version.',
-            '- WebView2 runtime observed on this runner: ' + $(if ($runtime) { $runtime.file_version + ' at ' + $runtime.executable_path } else { 'not detected' }),
-            '- Debug tooling: none; CDP and 127.0.0.1:9222 are disabled in this build.',
-            '- QA-only mock API, fixture payloads and visual parity tooling are not included.',
-            '- Visual parity: not re-measured in this personal-only run; the last recorded',
-            '  R26 preflight result was 3/4 (1024x768 club dashboard, 2 px vertical offset),',
-            '  tolerated for this personal build by owner directive.',
-            '- Personal status: ' + $status,
-            '- Login, dashboard, POS and attendance windows: not exercised unless the',
-            '  smoke test observed them; no owner credentials were available.',
-            '- source68 (wp-store-manager) SHA-256 manifest: ' + $drift + ' before and after the build.',
-            '- Official release: BLOCKED (signing, clean-VM validation and full visual parity outstanding).',
-            ''
-          )
-          Set-Content (Join-Path $evidence 'PERSONAL-BUILD-NOTICE.txt') -Value $lines -Encoding utf8
-
-      - name: Upload personal installer
-        if: always() && steps.personal_bundle.outcome == 'success'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: wp-store-manager-personal-unsigned
-          path: |
-            ${{ env.EVIDENCE }}/WP-Store-Manager-Personal-Unsigned-Setup.exe
-            ${{ env.EVIDENCE }}/PERSONAL-BUILD-NOTICE.txt
-          if-no-files-found: error
           retention-days: 7

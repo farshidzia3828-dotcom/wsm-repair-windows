@@ -28,7 +28,8 @@ import shutil
 import sys
 from pathlib import Path
 
-IGNORED_DIR_NAMES = {"node_modules", "target", ".git", ".venv", "__pycache__", ".pytest_cache"}
+COPY_IGNORED_DIR_NAMES = {"node_modules", "target", ".git", ".venv", ".pytest_cache"}
+SOURCE_MANIFEST_PREFIX = "source68/wp-store-manager/"
 QA_DIR_NAMES = {"qa-system", "fixtures", "__fixtures__", "mock-api", "mock"}
 CONFIG_RELATIVE = Path("src-tauri") / "tauri.conf.json"
 
@@ -47,16 +48,12 @@ def sha256_file(path: Path) -> str:
 
 def iter_files(root: Path):
     for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(root)
-        if any(part in IGNORED_DIR_NAMES for part in rel.parts):
-            continue
-        yield rel, path
+        if path.is_file():
+            yield path.relative_to(root), path
 
 
 def manifest(root: Path) -> dict[str, str]:
-    return {rel.as_posix(): sha256_file(path) for rel, path in iter_files(root)}
+    return {SOURCE_MANIFEST_PREFIX + rel.as_posix(): sha256_file(path) for rel, path in iter_files(root)}
 
 
 def aggregate(manifest_map: dict[str, str]) -> str:
@@ -145,7 +142,7 @@ def main() -> int:
         source,
         output,
         dirs_exist_ok=True,
-        ignore=shutil.ignore_patterns(*[f"*{name}*" for name in IGNORED_DIR_NAMES]),
+        ignore=shutil.ignore_patterns(*[f"*{name}*" for name in COPY_IGNORED_DIR_NAMES]),
     )
 
     problems = check_no_qa_tooling(output)

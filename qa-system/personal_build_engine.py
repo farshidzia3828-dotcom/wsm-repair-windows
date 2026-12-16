@@ -1,0 +1,735 @@
+#!/usr/bin/env python3
+"""Personal/Internal Windows build engine (state machine).
+
+The engine owns the whole Personal build path so the workflow file only
+provisions the environment and uploads evidence. Every state records:
+
+    started_at, ended_at, status, command, exit_code, stdout/stderr log paths,
+    detected_problem, remediation_applied, retry_count, evidence
+
+Statuses: PASS, BLOCKED, UNVERIFIED, SKIPPED.
+
+The engine never writes to ``source68``. All mutable work happens in the
+isolated copy. Remediation is limited to the allow-list in section 3 of the
+directive: temporary Node/Cargo lock generation, missing summary inputs and
+optional artifact files. Compiler, CSP or security failures are never patched.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parent
+DOCTOR = HERE / "personal_build_doctor.py"
+PREPARE = HERE / "prepare_personal_build.py"
+
+WINDOWS_TARGET = "x86_64-pc-windows-msvc"
+STATES = [
+    "PREFLIGHT",
+    "COPY_SOURCE",
+    "PREPARE_CONFIG",
+    "RESOLVE_NODE_LOCK",
+    "VERIFY_NODE_LOCK",
+    "INSTALL_NODE",
+    "RESOLVE_CARGO_LOCK",
+    "VERIFY_CARGO_LOCK",
+    "FETCH_RUST",
+    "DOCTOR_FINAL",
+    "TAURI_BUILD",
+    "STATIC_GATE",
+    "NSIS_BUNDLE",
+    "INSTALL",
+    "VERIFY_WEBVIEW2",
+    "LAUNCH",
+    "SMOKE_TEST",
+    "UNINSTALL",
+    "VERIFY_SOURCE",
+    "PACKAGE_ARTIFACTS",
+    "COMPLETE",
+]
+
+PASS = "PASS"
+BLOCKED = "BLOCKED"
+UNVERIFIED = "UNVERIFIED"
+SKIPPED = "SKIPPED"
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+SOURCE_MANIFEST_PREFIX = "source68/wp-store-manager/"
+
+
+def manifest(root: Path) -> dict[str, str]:
+    result = {}
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = SOURCE_MANIFEST_PREFIX + path.relative_to(root).as_posix()
+        result[rel] = sha256_file(path)
+    return result
+
+
+def aggregate(manifest_map: dict[str, str]) -> str:
+    payload = "".join(f"{digest}  {rel}\n" for rel, digest in sorted(manifest_map.items()))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+class Runner:
+    def __init__(self, env: dict | None = None):
+        self.env = dict(os.environ)
+        if env:
+            self.env.update(env)
+
+    def __call__(self, command: list[str], cwd: Path | None = None, timeout: int = 900) -> dict:
+        executable = shutil.which(command[0])
+        if executable is None:
+            return {"available": False, "command": command, "exit_code": None,
+                    "stdout": "", "stderr": f"tool not found: {command[0]}"}
+        try:
+            if executable.lower().endswith((".cmd", ".bat")):
+                comspec = os.environ.get("COMSPEC", "cmd.exe")
+                command_line = subprocess.list2cmdline([executable, *command[1:]])
+                completed = subprocess.run([comspec, "/d", "/s", "/c", command_line],
+                                           cwd=str(cwd) if cwd else None, env=self.env,
+                                           capture_output=True, text=True, timeout=timeout)
+            else:
+                completed = subprocess.run([executable, *command[1:]], cwd=str(cwd) if cwd else None,
+                                           env=self.env, capture_output=True, text=True, timeout=timeout)
+            return {"available": True, "command": command, "exit_code": completed.returncode,
+                    "stdout": completed.stdout, "stderr": completed.stderr}
+        except subprocess.TimeoutExpired:
+            return {"available": True, "command": command, "exit_code": None,
+                    "stdout": "", "stderr": "timeout"}
+
+
+class Engine:
+    def __init__(self, source: Path, copy: Path, evidence: Path, root: Path | None = None,
+                 runner: Runner | None = None, mode: str = "offlineInstaller", workflow: Path | None = None):
+        self.source = source.resolve()
+        self.copy = copy.resolve()
+        self.evidence = evidence.resolve()
+        self.root = (root or REPO_ROOT).resolve()
+        self.workflow = (workflow or (self.root / ".github" / "workflows" / "r26-windows-preflight.yml")).resolve()
+        self.mode = mode
+        self.runner = runner or Runner()
+        self.evidence.mkdir(parents=True, exist_ok=True)
+        self.records: list[dict] = []
+        self.artifacts: dict[str, str] = {}
+        self.installer: dict | None = None
+        self.final_status = PASS
+        self.remediations: list[dict] = []
+
+    # -- recording ---------------------------------------------------------
+    def _log(self, name: str, stream: str, text: str) -> str:
+        path = self.evidence / f"{name}.{stream}.log"
+        path.write_text(text or "", encoding="utf-8")
+        return str(path)
+
+    def _record(self, state: str, status: str, *, command=None, result=None,
+                problem: str | None = None, remediation: str | None = None,
+                retry: int = 0, evidence: dict | None = None) -> dict:
+        started = self._started.get(state)
+        ended = time.time()
+        record = {
+            "state": state,
+            "status": status,
+            "started_at": started,
+            "ended_at": ended,
+            "command": command,
+            "exit_code": result.get("exit_code") if result else None,
+            "stdout_log": None,
+            "stderr_log": None,
+            "detected_problem": problem,
+            "remediation_applied": remediation,
+            "retry_count": retry,
+            "evidence": evidence or {},
+        }
+        if result:
+            record["stdout_log"] = self._log(state, "stdout", result.get("stdout", ""))
+            record["stderr_log"] = self._log(state, "stderr", result.get("stderr", ""))
+        self.records.append(record)
+        return record
+
+    def _run_state(self, state: str, command, cwd=None, timeout=900):
+        started = time.time()
+        self._started = {state: started}
+        result = self.runner(command, cwd or self.copy, timeout)
+        return result
+
+    def _execute(self, state: str, fn, *, retryable: bool = False) -> dict:
+        self._started = {}
+        for attempt in range(2 if retryable else 1):
+            result = fn(attempt)
+            status = result.get("status", PASS)
+            if status == PASS or attempt == (1 if retryable else 0):
+                return self._record(state, status, command=result.get("command"), result=result.get("result"),
+                                    problem=result.get("problem"), remediation=result.get("remediation"),
+                                    retry=attempt, evidence=result.get("evidence"))
+            self.remediations.append({"state": state, "attempt": attempt + 1,
+                                      "remediation": result.get("remediation")})
+        return self.records[-1]
+
+    # -- helpers -----------------------------------------------------------
+    def _ok(self, state, *, command=None, result=None, evidence=None) -> dict:
+        return {"status": PASS, "command": command, "result": result, "evidence": evidence}
+
+    def _blocked(self, state, *, command=None, result=None, problem, remediation=None, evidence=None) -> dict:
+        return {"status": BLOCKED, "command": command, "result": result, "problem": problem,
+                "remediation": remediation, "evidence": evidence}
+
+    def _doctor(self, final: bool = False) -> dict:
+        target = self.evidence / ("doctor-final.json" if final else "doctor-discovery.json")
+        if target.exists():
+            target.unlink()
+        command = [sys.executable, str(DOCTOR), "--source", str(self.source), "--copy", str(self.copy),
+                   "--workflow", str(self.workflow), "--evidence", str(self.evidence)]
+        if final:
+            command.append("--final")
+        result = self.runner(command, self.root)
+        report = None
+        for candidate in (self.evidence / ("doctor-final.json" if final else "doctor-discovery.json"),
+                          self.evidence / "doctor-report.json"):
+            if candidate.is_file():
+                try:
+                    report = json.loads(candidate.read_text(encoding="utf-8"))
+                    break
+                except Exception:
+                    report = None
+        return {"command": command, "result": result, "report": report}
+
+    # -- states ------------------------------------------------------------
+    def state_preflight(self, attempt: int = 0) -> dict:
+        problems = []
+        if not self.source.is_dir():
+            problems.append(f"source missing: {self.source}")
+        if not self.workflow.is_file():
+            problems.append(f"workflow missing: {self.workflow}")
+        baseline = aggregate(manifest(self.source)) if self.source.is_dir() else None
+        integrity = {"source_hash_before": baseline, "file_count": len(manifest(self.source)) if self.source.is_dir() else 0}
+        (self.evidence / "source-integrity.json").write_text(json.dumps(integrity, indent=2) + "\n", encoding="utf-8")
+        if problems:
+            return self._blocked("PREFLIGHT", problem="; ".join(problems), evidence=integrity)
+        return self._ok("PREFLIGHT", evidence=integrity)
+
+    def state_copy_source(self, attempt: int = 0) -> dict:
+        if self.copy.exists() and any(self.copy.iterdir()):
+            return self._ok("COPY_SOURCE", evidence={"mode": "reused"})
+        if self.copy.exists():
+            shutil.rmtree(self.copy)
+        self.copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(self.source, self.copy, ignore=shutil.ignore_patterns("node_modules", "target", ".git"))
+        return self._ok("COPY_SOURCE", evidence={"mode": "copied", "files": len(manifest(self.copy))})
+
+    def state_prepare_config(self, attempt: int = 0) -> dict:
+        if self.mode not in {"offlineInstaller", "embedBootstrapper"}:
+            return self._blocked("PREPARE_CONFIG", problem=f"unsupported mode {self.mode}")
+        config_path = self.copy / "src-tauri" / "tauri.conf.json"
+        if not config_path.is_file():
+            return self._blocked("PREPARE_CONFIG", problem=f"tauri.conf.json missing: {config_path}")
+        try:
+            config = json.loads(config_path.read_text(encoding="utf-8-sig"))
+        except Exception as exc:
+            return self._blocked("PREPARE_CONFIG", problem=f"invalid tauri.conf.json: {exc}")
+        bundle = config.setdefault("bundle", {})
+        windows = bundle.setdefault("windows", {})
+        windows["webviewInstallMode"] = {"type": self.mode, "silent": True}
+        security = config.setdefault("app", {}).setdefault("security", {})
+        security.pop("devCsp", None)
+        build = config.setdefault("app", {}).setdefault("build", {})
+        if build.get("devtools") is True:
+            build["devtools"] = False
+        build.pop("devUrl", None)
+        for window in config.setdefault("app", {}).setdefault("windows", []) or []:
+            window.pop("additionalBrowserArgs", None)
+        config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return self._ok("PREPARE_CONFIG", evidence={"mode": self.mode, "config": str(config_path)})
+
+    def _capture_toolchain(self) -> dict:
+        if os.name != "nt":
+            return {}
+        commands = [
+            ("where_cargo", ["where.exe", "cargo"]),
+            ("where_rustc", ["where.exe", "rustc"]),
+            ("cargo_version", ["cargo", "--version"]),
+            ("rustc_version", ["rustc", "--version", "--verbose"]),
+            ("rustup_active_toolchain", ["rustup", "show", "active-toolchain"]),
+        ]
+        report = {}
+        for label, command in commands:
+            result = self.runner(command, self.copy)
+            report[label] = {
+                "command": command,
+                "exit_code": result.get("exit_code"),
+                "stdout": (result.get("stdout") or "").strip(),
+                "stderr": (result.get("stderr") or "").strip(),
+            }
+            if label in {"cargo_version", "rustc_version"} and result.get("exit_code") != 0:
+                report["error"] = f"required tool missing or failed: {label}"
+                (self.evidence / "toolchain.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+                return report
+        (self.evidence / "toolchain.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        return report
+
+    def state_resolve_node_lock(self, attempt: int = 0) -> dict:
+        lock = self.copy / "package-lock.json"
+        if lock.is_file():
+            return self._ok("RESOLVE_NODE_LOCK", evidence={"mode": "existing", "sha256": sha256_file(lock)})
+        command = ["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"]
+        result = self._run_state("RESOLVE_NODE_LOCK", command)
+        if result.get("exit_code") == 0 and lock.is_file():
+            return self._ok("RESOLVE_NODE_LOCK", command=command, result=result,
+                            evidence={"mode": "generated", "sha256": sha256_file(lock)})
+        return self._blocked("RESOLVE_NODE_LOCK", command=command, result=result,
+                             problem="package-lock.json generation failed",
+                             remediation="NODE_LOCK_MISSING")
+
+    def state_verify_node_lock(self, attempt: int = 0) -> dict:
+        lock = self.copy / "package-lock.json"
+        if not lock.is_file():
+            return self._blocked("VERIFY_NODE_LOCK", problem="package-lock.json missing")
+        try:
+            data = json.loads(lock.read_text(encoding="utf-8"))
+        except Exception as exc:
+            return self._blocked("VERIFY_NODE_LOCK", problem=f"invalid package-lock.json: {exc}")
+        version = data.get("lockfileVersion")
+        packages = len(data.get("packages") or {})
+        if version is None or packages == 0:
+            return self._blocked("VERIFY_NODE_LOCK", problem=f"lockfileVersion={version} packages={packages}")
+        digest = sha256_file(lock)
+        report = {"lockfile": "package-lock.json", "path": str(lock), "lockfileVersion": version,
+                  "packages": packages, "sha256": digest}
+        (self.evidence / "node-lock-report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        return self._ok("VERIFY_NODE_LOCK", evidence={"lockfileVersion": version, "packages": packages,
+                                                       "sha256": digest})
+
+    def state_install_node(self, attempt: int = 0) -> dict:
+        command = ["npm", "ci", "--no-audit", "--no-fund"]
+        result = self._run_state("INSTALL_NODE", command)
+        if result.get("exit_code") == 0:
+            return self._ok("INSTALL_NODE", command=command, result=result)
+        return self._blocked("INSTALL_NODE", command=command, result=result, problem="npm ci failed")
+
+    def state_resolve_cargo_lock(self, attempt: int = 0) -> dict:
+        toolchain = self._capture_toolchain()
+        if toolchain.get("error"):
+            return self._blocked("RESOLVE_CARGO_LOCK", problem=f"BLOCKED_WINDOWS_TOOLCHAIN: {toolchain['error']}",
+                                 evidence={"toolchain": toolchain})
+        lock = self.copy / "src-tauri" / "Cargo.lock"
+        if lock.is_file():
+            return self._ok("RESOLVE_CARGO_LOCK", evidence={"mode": "existing", "sha256": sha256_file(lock),
+                                                            "toolchain": toolchain})
+        command = ["cargo", "generate-lockfile", "--manifest-path", "src-tauri/Cargo.toml"]
+        result = self._run_state("RESOLVE_CARGO_LOCK", command)
+        if result.get("exit_code") == 0 and lock.is_file():
+            return self._ok("RESOLVE_CARGO_LOCK", command=command, result=result,
+                            evidence={"mode": "generated", "sha256": sha256_file(lock)})
+        return self._blocked("RESOLVE_CARGO_LOCK", command=command, result=result,
+                             problem="Cargo.lock generation failed",
+                             remediation="CARGO_LOCK_MISSING")
+
+    def state_verify_cargo_lock(self, attempt: int = 0) -> dict:
+        lock = self.copy / "src-tauri" / "Cargo.lock"
+        if not lock.is_file():
+            return self._blocked("VERIFY_CARGO_LOCK", problem="Cargo.lock missing")
+        text = lock.read_text(encoding="utf-8", errors="replace")
+        if "version = 3" not in text and "version = 4" not in text:
+            return self._blocked("VERIFY_CARGO_LOCK", problem="Cargo.lock header not recognised")
+        digest = sha256_file(lock)
+        try:
+            lock_data = json.loads(lock.read_text(encoding="utf-8"))
+            package_count = len(lock_data.get("package") or [])
+        except Exception:
+            package_count = None
+        report = {"lockfile": "src-tauri/Cargo.lock", "path": str(lock), "bytes": lock.stat().st_size,
+                  "sha256": digest, "package_count": package_count}
+        (self.evidence / "cargo-lock-report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        return self._ok("VERIFY_CARGO_LOCK", evidence={"sha256": digest, "bytes": lock.stat().st_size})
+
+    def state_fetch_rust(self, attempt: int = 0) -> dict:
+        metadata_command = ["cargo", "metadata", "--locked", "--format-version", "1",
+                            "--manifest-path", "src-tauri/Cargo.toml"]
+        fetch_command = ["cargo", "fetch", "--locked", "--manifest-path", "src-tauri/Cargo.toml"]
+        target_fetch_command = ["cargo", "fetch", "--locked", "--manifest-path", "src-tauri/Cargo.toml",
+                                "--target", WINDOWS_TARGET]
+        metadata = None
+        for command in (metadata_command, fetch_command, target_fetch_command):
+            result = self._run_state("FETCH_RUST", command)
+            if result.get("exit_code") != 0:
+                return self._blocked("FETCH_RUST", command=command, result=result,
+                                     problem=f"{command[0]} failed with exit {result.get('exit_code')}")
+            if command is metadata_command:
+                metadata = result
+        metadata_report = None
+        if metadata:
+            try:
+                payload = json.loads((metadata.get("stdout") or "").strip())
+                packages = payload.get("packages") or []
+                git_path = [package.get("name") for package in packages
+                            if str(package.get("source", "")).startswith(("git+", "path+"))]
+                targets = sorted({target for package in packages for target in package.get("targets", [])})
+                metadata_report = {
+                    "workspace_members": payload.get("workspace_members") or [],
+                    "package_count": len(packages),
+                    "git_or_path_packages": git_path,
+                    "targets": targets,
+                }
+                (self.evidence / "cargo-metadata-report.json").write_text(
+                    json.dumps(metadata_report, indent=2) + "\n", encoding="utf-8")
+            except Exception as exc:
+                metadata_report = {"error": f"{type(exc).__name__}: {exc}"}
+        return self._ok("FETCH_RUST", evidence={
+            "commands": ["cargo metadata --locked", "cargo fetch --locked",
+                         f"cargo fetch --locked --target {WINDOWS_TARGET}"],
+            "metadata": metadata_report,
+        })
+
+    def state_doctor_final(self, attempt: int = 0) -> dict:
+        outcome = self._doctor(final=True)
+        report = outcome["report"] or {}
+        verdict = report.get("verdict")
+        result = outcome["result"]
+        if verdict == "READY_FOR_BUILD":
+            return self._ok("DOCTOR_FINAL", command=outcome["command"], result=result,
+                            evidence={"verdict": verdict, "counts": report.get("counts")})
+        return self._blocked("DOCTOR_FINAL", command=outcome["command"], result=result,
+                             problem=f"doctor final verdict: {verdict}",
+                             evidence={"verdict": verdict, "failed": report.get("failed")})
+
+    def state_tauri_build(self, attempt: int = 0) -> dict:
+        command = ["npm", "run", "tauri", "build", "--", "--target", "x86_64-pc-windows-msvc", "--no-bundle"]
+        result = self._run_state("TAURI_BUILD", command)
+        exe = self.copy / "src-tauri" / "target" / "x86_64-pc-windows-msvc" / "release" / "wsm-desktop.exe"
+        if result.get("exit_code") == 0 and exe.is_file():
+            self.artifacts["executable"] = str(exe)
+            return self._ok("TAURI_BUILD", command=command, result=result, evidence={"executable": str(exe)})
+        return self._blocked("TAURI_BUILD", command=command, result=result,
+                             problem="production executable not produced", evidence={"expected": str(exe)})
+
+    def state_static_gate(self, attempt: int = 0) -> dict:
+        command = [sys.executable, str(HERE / "personal_build_gate.py"),
+                   "--exe", self.artifacts.get("executable", ""),
+                   "--project", str(self.copy),
+                   "--output", str(self.evidence / "personal-build-gate.json"),
+                   "--static-only", "--allow-unverified-interactive"]
+        result = self._run_state("STATIC_GATE", command)
+        if result.get("exit_code") == 0:
+            return self._ok("STATIC_GATE", command=command, result=result)
+        return self._blocked("STATIC_GATE", command=command, result=result, problem="static gate failed")
+
+    def state_nsis_bundle(self, attempt: int = 0) -> dict:
+        command = ["npm", "run", "tauri", "bundle", "--", "--target", "x86_64-pc-windows-msvc", "--bundles", "nsis"]
+        result = self._run_state("NSIS_BUNDLE", command)
+        bundle_dir = self.copy / "src-tauri" / "target" / "x86_64-pc-windows-msvc" / "release" / "bundle" / "nsis"
+        candidates = sorted(bundle_dir.rglob("*.exe")) if bundle_dir.is_dir() else []
+        setup = next((item for item in candidates if "setup" in item.name.lower()), None) or (candidates[0] if candidates else None)
+        if result.get("exit_code") == 0 and setup:
+            target = self.evidence / "WP-Store-Manager-Personal-Unsigned-Setup.exe"
+            shutil.copy2(setup, target)
+            self.installer = {"path": str(target), "size": target.stat().st_size, "sha256": sha256_file(target)}
+            self.artifacts["installer"] = str(target)
+            return self._ok("NSIS_BUNDLE", command=command, result=result,
+                            evidence={"setup": str(setup), "sha256": self.installer["sha256"]})
+        return self._blocked("NSIS_BUNDLE", command=command, result=result,
+                             problem="NSIS setup.exe not produced", evidence={"bundle_dir": str(bundle_dir)})
+
+    def state_install(self, attempt: int = 0) -> dict:
+        if not self.installer:
+            return self._blocked("INSTALL", problem="installer missing")
+        install_dir = self.evidence / "installed-app"
+        if install_dir.exists():
+            shutil.rmtree(install_dir)
+        install_dir.mkdir(parents=True)
+        command = ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                   f"Start-Process -FilePath '{self.installer['path']}' -ArgumentList '/S', '/D={install_dir}' -Wait -PassThru | Select-Object -ExpandProperty ExitCode"]
+        result = self._run_state("INSTALL", command)
+        if result.get("exit_code") == 0:
+            self.artifacts["install_dir"] = str(install_dir)
+            return self._ok("INSTALL", command=command, result=result, evidence={"dir": str(install_dir)})
+        return self._blocked("INSTALL", command=command, result=result, problem="installer exited non-zero")
+
+    def state_verify_webview2(self, attempt: int = 0) -> dict:
+        if not self.artifacts.get("install_dir"):
+            return self._blocked("VERIFY_WEBVIEW2", problem="no install directory")
+        command = ["powershell", "-NoProfile", "-NonInteractive", "-File",
+                   str(HERE / "webview2_runtime_diagnostic.ps1"),
+                   "-InstallerPath", self.installer["path"], "-InstallDir", self.artifacts["install_dir"],
+                   "-InstallerExitCode", "0",
+                   "-OutputDir", str(self.evidence / "webview2"),
+                   "-LogPath", str(self.evidence / "webview2" / "webview2-runtime.log")]
+        result = self._run_state("VERIFY_WEBVIEW2", command)
+        report = self.evidence / "webview2" / "webview2-runtime.json"
+        if result.get("exit_code") == 0 and report.is_file():
+            data = json.loads(report.read_text(encoding="utf-8"))
+            return self._ok("VERIFY_WEBVIEW2", command=command, result=result,
+                            evidence={"path": data.get("path"), "version": data.get("version")})
+        return self._blocked("VERIFY_WEBVIEW2", command=command, result=result,
+                             problem="WebView2 runtime not detected after install")
+
+    def state_launch(self, attempt: int = 0) -> dict:
+        exe = self.artifacts.get("install_dir", "") + "\\wsm-desktop.exe"
+        if not Path(exe).is_file():
+            return self._blocked("LAUNCH", problem=f"installed executable missing: {exe}")
+        command = ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                   f"$p = Start-Process -FilePath '{exe}' -PassThru; Start-Sleep -Seconds 20; if ($p.HasExited) {{ exit 1 }}; $p.Id"]
+        result = self._run_state("LAUNCH", command)
+        if result.get("exit_code") == 0:
+            self.artifacts["process_id"] = (result.get("stdout") or "").strip()
+            return self._ok("LAUNCH", command=command, result=result, evidence={"pid": self.artifacts["process_id"]})
+        return self._blocked("LAUNCH", command=command, result=result, problem="application exited immediately")
+
+    def state_smoke_test(self, attempt: int = 0) -> dict:
+        pid = self.artifacts.get("process_id")
+        script = (
+            "$ErrorActionPreference = 'Continue'; "
+            f"$targetPid = {pid}; "
+            "$children = @(Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object { $_.ParentProcessId -eq $targetPid }); "
+            "$cdp = $false; $c = New-Object System.Net.Sockets.TcpClient; "
+            "try { $a = $c.BeginConnect('127.0.0.1', 9222, $null, $null); if ($a.AsyncWaitHandle.WaitOne(2000)) { try { $c.EndConnect($a); $cdp = $true } catch {} } } catch {} finally { $c.Close() }; "
+            "$api = 'unreachable'; try { Invoke-RestMethod -Uri 'https://rointansupplement.ir/wp-json/wsm/v1/' -TimeoutSec 20 | Out-Null; $api = 'reachable' } catch { if ($_.Exception.Response) { $api = 'reachable-http' } }; "
+            "[ordered]@{ child_count = $children.Count; child_path = $(if ($children.Count) { $children[0].ExecutablePath } else { $null }); port_9222_listening = $cdp; api_endpoint = $api } | ConvertTo-Json"
+        )
+        command = ["powershell", "-NoProfile", "-NonInteractive", "-Command", script]
+        result = self._run_state("SMOKE_TEST", command)
+        if result.get("exit_code") != 0:
+            return self._blocked("SMOKE_TEST", command=command, result=result, problem="smoke probe failed")
+        try:
+            data = json.loads((result.get("stdout") or "").strip())
+        except Exception:
+            data = {}
+        (self.evidence / "personal-smoke-test.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        ok = data.get("child_count", 0) > 0 and not data.get("port_9222_listening") and data.get("api_endpoint", "").startswith("reachable")
+        status = PASS if ok else UNVERIFIED
+        return {"status": status, "command": command, "result": result,
+                "problem": None if ok else "smoke checks incomplete",
+                "evidence": data}
+
+    def state_uninstall(self, attempt: int = 0) -> dict:
+        install_dir = self.artifacts.get("install_dir")
+        if not install_dir:
+            return self._blocked("UNINSTALL", problem="no install directory")
+        command = ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                   f"$u = Get-ChildItem '{install_dir}' -Recurse -Filter 'uninstall.exe' | Select-Object -First 1; if (-not $u) {{ exit 2 }}; Start-Process $u.FullName -ArgumentList '/S' -Wait"]
+        result = self._run_state("UNINSTALL", command)
+        if result.get("exit_code") == 0:
+            shutil.rmtree(install_dir, ignore_errors=True)
+            return self._ok("UNINSTALL", command=command, result=result,
+                            evidence={"removed": str(install_dir)})
+        return self._blocked("UNINSTALL", command=command, result=result, problem="uninstall failed")
+
+    def state_verify_source(self, attempt: int = 0) -> dict:
+        before = self.artifacts.get("source_hash_before")
+        after = aggregate(manifest(self.source))
+        if before and after and before != after:
+            return self._blocked("VERIFY_SOURCE", problem="source68 changed during build",
+                                 evidence={"before": before, "after": after})
+        return self._ok("VERIFY_SOURCE", evidence={"before": before, "after": after})
+
+    def _finalize_artifacts(self) -> Path:
+        installer = self.installer or {}
+        status = self.final_status
+        if installer and status == BLOCKED:
+            status = UNVERIFIED
+        self.final_status = status
+        notice = self._write_notice(status)
+        report = {
+            "status": status,
+            "installer": installer,
+            "visual_parity": "not re-measured in this personal-only run; last recorded 3/4",
+            "source68": self.artifacts.get("source_hash_before"),
+        }
+        (self.evidence / "installer-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return notice
+
+    def state_package_artifacts(self, attempt: int = 0) -> dict:
+        notice = self._finalize_artifacts()
+        return self._ok("PACKAGE_ARTIFACTS", evidence={"status": self.final_status, "notice": str(notice)})
+
+    def _write_notice(self, status: str) -> Path:
+        installer = self.installer or {}
+        lines = [
+            "WP STORE MANAGER DESKTOP - PERSONAL / INTERNAL BUILD",
+            "",
+            "Personal use only. Unsigned. Not approved for public distribution.",
+            "Windows SmartScreen may warn about an unknown publisher; verify the SHA256 below.",
+            "",
+            f"- Status: {status}",
+            f"- SHA256: {installer.get('sha256', 'n/a')}",
+            f"- Size (bytes): {installer.get('size', 'n/a')}",
+            "- WebView2: provisioned by the embedded offline installer when missing.",
+            "- Debug tooling: none; CDP and 127.0.0.1:9222 disabled.",
+            "- QA fixtures, mock APIs and visual-parity tooling are not included.",
+            "- Visual parity: not re-measured here; last recorded R26 result 3/4.",
+            "- Official release: BLOCKED.",
+            "",
+        ]
+        path = self.evidence / "PERSONAL-BUILD-NOTICE.txt"
+        path.write_text("\n".join(lines), encoding="utf-8")
+        return path
+
+    def _write_report(self, state: dict) -> None:
+        records = {record["state"]: record for record in state["states"]}
+        installer = self.installer or {}
+        gate = {}
+        gate_path = self.evidence / "personal-build-gate.json"
+        if gate_path.is_file():
+            try:
+                gate = json.loads(gate_path.read_text(encoding="utf-8"))
+            except Exception:
+                gate = {}
+        smoke = {}
+        smoke_path = self.evidence / "personal-smoke-test.json"
+        if smoke_path.is_file():
+            try:
+                smoke = json.loads(smoke_path.read_text(encoding="utf-8"))
+            except Exception:
+                smoke = {}
+        webview2 = records.get("VERIFY_WEBVIEW2", {}).get("evidence") or {}
+        toolchain = {}
+        toolchain_path = self.evidence / "toolchain.json"
+        if toolchain_path.is_file():
+            try:
+                toolchain = json.loads(toolchain_path.read_text(encoding="utf-8"))
+            except Exception:
+                toolchain = {}
+        cargo_lock = {}
+        cargo_lock_path = self.evidence / "cargo-lock-report.json"
+        if cargo_lock_path.is_file():
+            try:
+                cargo_lock = json.loads(cargo_lock_path.read_text(encoding="utf-8"))
+            except Exception:
+                cargo_lock = {}
+        run_id = os.environ.get("GITHUB_RUN_ID", "")
+        server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+        repository = os.environ.get("GITHUB_REPOSITORY", "")
+        run_url = f"{server}/{repository}/actions/runs/{run_id}" if run_id and repository else "not available in this local run"
+        commit = os.environ.get("GITHUB_SHA", "not available in this local run")
+        lines = [
+            "# Personal Build Engine",
+            "",
+            f"- Status: **{state['status']}**",
+            f"- Commit: `{commit}`",
+            f"- Run: {run_url}",
+            f"- Source hash before: `{state['artifacts'].get('source_hash_before') or 'not recorded'}`",
+            f"- Source hash after: `{state['artifacts'].get('source_hash_after') or 'not recorded'}`",
+            f"- Evidence directory: `{self.evidence}`",
+            f"- Installer: `{installer.get('path', 'none')}`",
+            f"- Installer size: {installer.get('size', 'n/a')} bytes",
+            f"- Installer SHA-256: `{installer.get('sha256', 'n/a')}`",
+            f"- WebView2 runtime: `{webview2.get('path') or 'not detected'}` (version `{webview2.get('version') or 'unknown'}`)",
+            f"- Rust toolchain: cargo `{str(toolchain.get('cargo_version', {}).get('stdout', 'unknown')).splitlines()[0]}`; "
+            f"rustc `{str(toolchain.get('rustc_version', {}).get('stdout', 'unknown')).splitlines()[0]}`",
+            f"- Cargo.lock: `{cargo_lock.get('path', 'none')}`; SHA-256 `{cargo_lock.get('sha256', 'n/a')}`; "
+            f"packages `{cargo_lock.get('package_count', 'n/a')}`",
+            "- Official Release: **BLOCKED** (Personal/Internal only; unsigned)",
+            "",
+            "## Stage results",
+            "",
+            "| State | Status | Exit | Problem |",
+            "|---|---|---|---|",
+        ]
+        for record in state["states"]:
+            lines.append(f"| `{record['state']}` | {record['status']} | {record['exit_code']} | {record['detected_problem'] or 'none'} |")
+        lines.extend(["", "## Gate and runtime evidence", ""])
+        if gate:
+            lines.append(f"- Static gate passed: `{gate.get('passed')}`; failed checks: `{gate.get('failed') or []}`")
+            checks = gate.get("checks") or {}
+            if checks.get("production_csp"):
+                lines.append(f"- CSP: present `{checks['production_csp'].get('csp_present')}`; unexpected HTTP tokens `{checks['production_csp'].get('unexpected_http_tokens') or []}`")
+            if checks.get("no_debug_arguments"):
+                lines.append(f"- Debug arguments: `{checks['no_debug_arguments'].get('passed')}`; windows scanned `{checks['no_debug_arguments'].get('window_count')}`")
+            if checks.get("no_cdp_marker"):
+                lines.append(f"- CDP/debug marker scan: `{checks['no_cdp_marker'].get('passed')}`; bytes scanned `{checks['no_cdp_marker'].get('scanned_bytes')}`")
+        if smoke:
+            lines.append(f"- Smoke child count: `{smoke.get('child_count')}`")
+            lines.append(f"- CDP listener on 127.0.0.1:9222: `{smoke.get('port_9222_listening')}`")
+            lines.append(f"- REST endpoint: `{smoke.get('api_endpoint')}`")
+            lines.append(f"- WebView2 child path: `{smoke.get('child_path') or 'none'}`")
+        lines.extend(["", "## Remediations", ""])
+        if state["remediations"]:
+            for item in state["remediations"]:
+                lines.append(f"- `{item['state']}` attempt {item['attempt']}: {item['remediation']}")
+        else:
+            lines.append("- none")
+        (self.evidence / "personal-build-engine-report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        log_lines = []
+        for record in state["states"]:
+            log_lines.append(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(record['ended_at'] or 0))} "
+                             f"{record['state']} {record['status']} exit={record['exit_code']} "
+                             f"problem={record['detected_problem'] or 'none'}")
+        if state["remediations"]:
+            for item in state["remediations"]:
+                log_lines.append(f"remediation {item['state']} attempt {item['attempt']}: {item['remediation']}")
+        (self.evidence / "personal-build-engine.log").write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+
+    def state_complete(self, attempt: int = 0) -> dict:
+        return self._ok("COMPLETE", evidence={"status": self.final_status})
+
+    # -- driver ------------------------------------------------------------
+    def run(self) -> dict:
+        states = {name: getattr(self, f"state_{name.lower()}") for name in STATES}
+        for name in STATES:
+            fn = states[name]
+            retryable = name in {"RESOLVE_NODE_LOCK", "RESOLVE_CARGO_LOCK"}
+            record = self._execute(name, fn, retryable=retryable)
+            self.artifacts.setdefault("source_hash_before", aggregate(manifest(self.source)))
+            if record["status"] == BLOCKED and name != "SMOKE_TEST":
+                self.final_status = BLOCKED
+                break
+            if record["status"] == UNVERIFIED:
+                self.final_status = UNVERIFIED
+        if self.final_status == BLOCKED and self.installer:
+            self.final_status = UNVERIFIED
+        if not any(record["state"] == "PACKAGE_ARTIFACTS" for record in self.records):
+            try:
+                self._finalize_artifacts()
+            except Exception as exc:  # noqa: BLE001 - failure evidence must still be emitted
+                self.artifacts["artifact_error"] = f"{type(exc).__name__}: {exc}"
+        self.artifacts["source_hash_after"] = aggregate(manifest(self.source))
+        integrity = {"source_hash_before": self.artifacts.get("source_hash_before"),
+                     "source_hash_after": self.artifacts["source_hash_after"],
+                     "file_count": len(manifest(self.source))}
+        (self.evidence / "source-integrity.json").write_text(json.dumps(integrity, indent=2) + "\n", encoding="utf-8")
+        state = {
+            "status": self.final_status,
+            "states": self.records,
+            "remediations": self.remediations,
+            "artifacts": self.artifacts,
+            "installer": self.installer,
+        }
+        self._write_report(state)
+        (self.evidence / "personal-build-engine-state.json").write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return state
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--copy", type=Path, required=True)
+    parser.add_argument("--evidence", type=Path, required=True)
+    parser.add_argument("--root", type=Path, default=REPO_ROOT)
+    parser.add_argument("--mode", default="offlineInstaller", choices=["offlineInstaller", "embedBootstrapper"])
+    args = parser.parse_args()
+    engine = Engine(args.source, args.copy, args.evidence, root=args.root, mode=args.mode)
+    state = engine.run()
+    print(json.dumps({"status": state["status"], "states": len(state["states"])}))
+    return 0 if state["status"] == PASS else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

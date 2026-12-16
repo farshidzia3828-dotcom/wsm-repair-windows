@@ -38,15 +38,15 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+SOURCE_MANIFEST_PREFIX = "source68/wp-store-manager/"
+
+
 def manifest(root: Path) -> dict[str, str]:
     result = {}
     for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(root)
-        if any(part in {"node_modules", "target", ".git", ".venv", "__pycache__"} for part in rel.parts):
-            continue
-        result[rel.as_posix()] = sha256_file(path)
+        if path.is_file():
+            rel = SOURCE_MANIFEST_PREFIX + path.relative_to(root).as_posix()
+            result[rel] = sha256_file(path)
     return result
 
 
@@ -133,8 +133,9 @@ def main() -> int:
     source_manifest = manifest(source)
     project_manifest = manifest(project)
     mismatches = []
+    config_key = SOURCE_MANIFEST_PREFIX + CONFIG_RELATIVE.as_posix()
     for rel, digest in source_manifest.items():
-        if rel == CONFIG_RELATIVE.as_posix():
+        if rel == config_key:
             continue
         if project_manifest.get(rel) != digest:
             mismatches.append(rel)
