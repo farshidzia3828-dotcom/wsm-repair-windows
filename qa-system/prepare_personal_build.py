@@ -12,8 +12,8 @@ The only configuration changes it makes are:
   ``{"type": "offlineInstaller", "silent": true}`` (or the explicit
   ``embedBootstrapper`` fallback), so the produced NSIS installer carries the
   WebView2 runtime and can provision it on a machine that lacks WebView2;
-* debug-only knobs are removed (``app.build.devtools`` forced off,
-  ``app.build.devUrl`` dropped, per-window ``additionalBrowserArgs`` dropped,
+* debug-only knobs are removed (``app.devtools`` forced off when present,
+  top-level ``build.devUrl`` dropped, per-window ``additionalBrowserArgs`` dropped,
   ``app.security.devCsp`` dropped).
 
 No QA fixture, mock API payload or visual-parity tooling is copied or added.
@@ -88,14 +88,14 @@ def configure(config: dict, mode: str) -> list[str]:
     app = config.setdefault("app", {})
     security = app.setdefault("security", {})
     windows = app.setdefault("windows", [])
-    build = app.setdefault("build", {})
 
-    if build.get("devtools") is True:
-        build["devtools"] = False
-        changes.append("app.build.devtools: true -> false")
-    if "devUrl" in build:
+    if app.get("devtools") is True:
+        app["devtools"] = False
+        changes.append("app.devtools: true -> false")
+    build = config.get("build")
+    if isinstance(build, dict) and "devUrl" in build:
         build.pop("devUrl", None)
-        changes.append("app.build.devUrl removed")
+        changes.append("build.devUrl removed")
     if security.get("devCsp"):
         security.pop("devCsp", None)
         changes.append("app.security.devCsp removed")

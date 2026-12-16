@@ -32,7 +32,17 @@ HERE = Path(__file__).resolve().parent
 RULES_PATH = HERE / "personal_build_doctor_rules.json"
 RULES = json.loads(RULES_PATH.read_text(encoding="utf-8"))
 
-STAGE_ORDER = ["source", "node", "rust", "workflow", "security", "packaging", "artifacts"]
+try:
+    from personal_build_engine import (TAURI_APP_FORBIDDEN_KEYS, TAURI_BUILD_KEYS,
+                                       TAURI_INSTALL_MODES, validate_tauri_config)
+except Exception:  # pragma: no cover - the engine is present in the repository
+    TAURI_APP_FORBIDDEN_KEYS = frozenset({"build", "bundle", "plugins", "tauri"})
+    TAURI_BUILD_KEYS = frozenset({"frontendDist", "beforeBuildCommand", "beforeDevCommand",
+                                  "devUrl", "beforeBundleCommand"})
+    TAURI_INSTALL_MODES = frozenset({"downloadBootstrapper", "embedBootstrapper", "offlineInstaller"})
+    validate_tauri_config = None
+
+STAGE_ORDER = ["source", "node", "rust", "workflow", "security", "tauri_config", "packaging", "artifacts"]
 ENGINE_STATES = [
     "preflight", "copy_source", "prepare_config", "resolve_node_lock", "verify_node_lock",
     "install_node", "resolve_cargo_lock", "verify_cargo_lock", "fetch_rust", "doctor_final",
@@ -502,6 +512,121 @@ def check_security(source: Path, copy: Path, workflow_raw: str) -> list[dict]:
     return records
 
 
+TAURI_CONFIG_ERROR = re.compile(r"tauri\.conf\.json.*error|error.*tauri\.conf\.json|Additional properties are not allowed", re.I)
+
+
+def _run_tauri_config_startup(copy: Path, final_mode: bool) -> dict:
+    candidates = [copy / "node_modules" / ".bin" / "tauri",
+                  copy / "node_modules" / ".bin" / "tauri.cmd",
+                  copy / "node_modules" / ".bin" / "tauri.exe",
+                  copy / "node_modules" / "@tauri-apps" / "cli" / "tauri.js"]
+    cli = next((candidate for candidate in candidates if candidate.is_file()), None)
+    if cli is None:
+        found = shutil.which("tauri")
+        if found:
+            cli = Path(found)
+    if cli is None:
+        return {"available": False, "severity": "blocking" if final_mode else "warning",
+                "evidence": "tauri CLI not installed in the build copy"}
+    try:
+        if cli.suffix.lower() in {".cmd", ".bat"}:
+            command = ["cmd.exe", "/d", "/s", "/c", subprocess.list2cmdline([str(cli), "info"])]
+        elif cli.suffix.lower() == ".js":
+            command = [sys.executable, str(cli), "info"]
+        else:
+            command = [str(cli), "info"]
+        completed = subprocess.run(command, cwd=str(copy), capture_output=True, text=True, timeout=180)
+    except Exception as exc:
+        return {"available": False, "severity": "blocking" if final_mode else "warning",
+                "evidence": f"tauri CLI config startup could not run: {type(exc).__name__}: {exc}"}
+    output = (completed.stdout or "") + "\n" + (completed.stderr or "")
+    if TAURI_CONFIG_ERROR.search(output):
+        return {"available": True, "passed": False, "severity": "blocking",
+                "exit_code": completed.returncode, "evidence": output.strip()[:500]}
+    if completed.returncode == 0:
+        return {"available": True, "passed": True, "severity": "info",
+                "exit_code": 0, "evidence": "tauri CLI parsed tauri.conf.json and completed startup"}
+    return {"available": True, "passed": False, "severity": "warning" if not final_mode else "blocking",
+            "exit_code": completed.returncode,
+            "evidence": f"tauri CLI exited {completed.returncode} without a config-schema error; environment check only"}
+
+
+def check_tauri_config(source: Path, copy: Path, final_mode: bool = False) -> list[dict]:
+    records = []
+
+    def add(check_id, passed, evidence, action="none", severity=None):
+        records.append({"id": check_id, "stage": "tauri_config", "passed": passed,
+                        "severity": severity or ("blocking" if not passed else "info"),
+                        "evidence": evidence, "recommended_action": action})
+
+    source_config = load_json(source / "src-tauri" / "tauri.conf.json") if source.is_dir() else None
+    copy_config = load_json(copy / "src-tauri" / "tauri.conf.json") if copy.is_dir() else None
+    def app_has_forbidden(config: dict | None) -> list[str]:
+        if not isinstance(config, dict) or not isinstance(config.get("app"), dict):
+            return ["app is not an object"]
+        return sorted(set(config["app"]) & set(TAURI_APP_FORBIDDEN_KEYS))
+
+    forbidden = app_has_forbidden(source_config) + app_has_forbidden(copy_config)
+    add("TAURI-CONFIG-APP-UNKNOWN-PROPERTIES", bool(source_config and copy_config) and not forbidden,
+        f"forbidden app properties: {forbidden or 'none'}",
+        "remove app.build and other non-app keys from app")
+
+    def build_problem(config: dict | None) -> str | None:
+        if not isinstance(config, dict) or "build" not in config:
+            return None
+        build = config.get("build")
+        if not isinstance(build, dict):
+            return "build is not an object"
+        unknown = sorted(set(build) - set(TAURI_BUILD_KEYS))
+        if unknown:
+            return "unknown build keys: " + ", ".join(unknown)
+        return None
+
+    build_problems = [problem for problem in (build_problem(source_config), build_problem(copy_config)) if problem]
+    add("TAURI-CONFIG-TOP-LEVEL-BUILD", not build_problems,
+        f"top-level build problems: {build_problems or 'none'}",
+        "keep build settings in the top-level build object")
+
+    def mode_problem(config: dict | None) -> str | None:
+        if not isinstance(config, dict) or not isinstance(config.get("bundle"), dict):
+            return "bundle is not an object"
+        bundle = config["bundle"]
+        windows = bundle.get("windows")
+        if not isinstance(windows, dict):
+            return "bundle.windows is not an object"
+        install_mode = windows.get("webviewInstallMode")
+        if not isinstance(install_mode, dict):
+            return "bundle.windows.webviewInstallMode is missing"
+        mode = install_mode.get("type")
+        if mode not in TAURI_INSTALL_MODES:
+            return f"unsupported install mode {mode!r}"
+        if mode == "skip":
+            return "skip is not permitted"
+        if "webviewInstallMode" in config:
+            return "webviewInstallMode is at the config root"
+        if "webviewInstallMode" in bundle:
+            return "webviewInstallMode is at the bundle root"
+        if isinstance(config.get("app"), dict) and "webviewInstallMode" in config["app"]:
+            return "webviewInstallMode is under app"
+        return None
+
+    source_mode = (source_config or {}).get("bundle", {}).get("windows", {}).get("webviewInstallMode") if isinstance((source_config or {}).get("bundle"), dict) and isinstance((source_config or {}).get("bundle", {}).get("windows"), dict) else None
+    copy_mode = (copy_config or {}).get("bundle", {}).get("windows", {}).get("webviewInstallMode") if isinstance((copy_config or {}).get("bundle"), dict) and isinstance((copy_config or {}).get("bundle", {}).get("windows"), dict) else None
+    expected_mode = RULES.get("expected", {}).get("webview_install_mode", "offlineInstaller")
+    mode_problems = [problem for problem in (mode_problem(source_config), mode_problem(copy_config)) if problem]
+    if not isinstance(copy_mode, dict) or copy_mode.get("type") != expected_mode:
+        mode_problems.append(f"copy webviewInstallMode must be {expected_mode!r}")
+    add("TAURI-CONFIG-WEBVIEW-INSTALL-MODE", not mode_problems,
+        f"source mode: {(source_mode or {}).get('type') if isinstance(source_mode, dict) else None}; "
+        f"copy mode: {(copy_mode or {}).get('type') if isinstance(copy_mode, dict) else None}; problems: {mode_problems or 'none'}",
+        "set webviewInstallMode under bundle.windows in the isolated copy")
+
+    startup = _run_tauri_config_startup(copy, final_mode)
+    add("TAURI-CLI-CONFIG-STARTUP", bool(startup.get("passed")), startup.get("evidence", ""),
+        "fix tauri.conf.json until the Tauri CLI parses it", severity=startup.get("severity"))
+    return records
+
+
 def check_packaging(source: Path, workflow_raw: str, engine_raw: str = "") -> list[dict]:
     records = []
     add = lambda cid, ok, ev, act="none": records.append(
@@ -622,6 +747,7 @@ def main() -> int:
         ("rust", check_rust(args.source, args.copy, workflow_raw, engine_raw, args.final)),
         ("workflow", check_workflow(args.source, args.workflow)),
         ("security", check_security(args.source, args.copy, workflow_raw)),
+        ("tauri_config", check_tauri_config(args.source, args.copy, final_mode=args.final)),
         ("packaging", check_packaging(args.source, workflow_raw, engine_raw)),
         ("artifacts", check_artifacts(workflow_raw, engine_raw)),
     ]
@@ -648,7 +774,7 @@ def main() -> int:
 
     if args.final:
         for record in records:
-            if record["stage"] in {"node", "rust"} and record["severity"] != "blocking" and not record["passed"]:
+            if record["stage"] in {"node", "rust", "tauri_config"} and record["severity"] != "blocking" and not record["passed"]:
                 record["passed"] = False
                 record["severity"] = "blocking"
                 record["recommended_action"] = "resolve the prerequisite before building"

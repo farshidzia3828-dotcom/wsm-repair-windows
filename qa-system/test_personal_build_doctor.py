@@ -365,6 +365,80 @@ def test_node_integration_lock_and_ci():
         return True
 
 
+def test_tauri_config_rejects_app_build():
+    with tempfile.TemporaryDirectory(prefix="doctor-app-build-") as tmp:
+        root = Path(tmp)
+        config = json.loads(json.dumps(PRODUCTION_CONFIG))
+        config["app"]["build"] = {"devtools": True, "devUrl": "http://localhost:1420"}
+        source, copy, workflow = make_project(root, config=config)
+        evidence = root / "evidence"
+        result = run_doctor(source, copy, workflow, evidence)
+        report = json.loads((evidence / "doctor-report.json").read_text())
+        checks = checks_by_id(report)
+        assert checks["TAURI-CONFIG-APP-UNKNOWN-PROPERTIES"]["passed"] is False
+        assert checks["TAURI-CONFIG-TOP-LEVEL-BUILD"]["passed"] is True
+        return True
+
+
+def test_tauri_config_accepts_valid_top_level_build():
+    with tempfile.TemporaryDirectory(prefix="doctor-top-build-") as tmp:
+        root = Path(tmp)
+        config = json.loads(json.dumps(PRODUCTION_CONFIG))
+        config["build"] = {"frontendDist": "../wsm-app/dist"}
+        source, copy, workflow = make_project(root, config=config)
+        evidence = root / "evidence"
+        result = run_doctor(source, copy, workflow, evidence)
+        report = json.loads((evidence / "doctor-report.json").read_text())
+        checks = checks_by_id(report)
+        assert checks["TAURI-CONFIG-TOP-LEVEL-BUILD"]["passed"] is True
+        assert checks["TAURI-CONFIG-APP-UNKNOWN-PROPERTIES"]["passed"] is True
+        return True
+
+
+def test_tauri_config_rejects_wrong_webview_path():
+    with tempfile.TemporaryDirectory(prefix="doctor-wim-path-") as tmp:
+        root = Path(tmp)
+        config = json.loads(json.dumps(PRODUCTION_CONFIG))
+        config["app"]["webviewInstallMode"] = {"type": "offlineInstaller", "silent": True}
+        source, copy, workflow = make_project(root, config=config)
+        evidence = root / "evidence"
+        result = run_doctor(source, copy, workflow, evidence)
+        report = json.loads((evidence / "doctor-report.json").read_text())
+        checks = checks_by_id(report)
+        assert checks["TAURI-CONFIG-WEBVIEW-INSTALL-MODE"]["passed"] is False
+        return True
+
+
+def test_tauri_cli_config_startup_rejects_schema_error():
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-bad-") as tmp:
+        root = Path(tmp)
+        source, copy, workflow = make_project(root)
+        script = copy / "node_modules" / ".bin" / "tauri"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text("#!/bin/sh\necho 'Error \"tauri.conf.json\" error on app: Additional properties are not allowed' >&2\nexit 1\n", encoding="utf-8")
+        script.chmod(0o755)
+        evidence = root / "evidence"
+        run_doctor(source, copy, workflow, evidence)
+        report = json.loads((evidence / "doctor-report.json").read_text())
+        assert checks_by_id(report)["TAURI-CLI-CONFIG-STARTUP"]["passed"] is False
+        return True
+
+
+def test_tauri_cli_config_startup_accepts_valid_config():
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-good-") as tmp:
+        root = Path(tmp)
+        source, copy, workflow = make_project(root)
+        script = copy / "node_modules" / ".bin" / "tauri"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text("#!/bin/sh\necho 'config parsed'\nexit 0\n", encoding="utf-8")
+        script.chmod(0o755)
+        evidence = root / "evidence"
+        run_doctor(source, copy, workflow, evidence)
+        report = json.loads((evidence / "doctor-report.json").read_text())
+        assert checks_by_id(report)["TAURI-CLI-CONFIG-STARTUP"]["passed"] is True
+        return True
+
+
 def test_cargo_integration_is_not_faked():
     """Cargo is unavailable here; the doctor must report not_verified, never PASS."""
     with tempfile.TemporaryDirectory(prefix="doctor-cargo-int-") as tmp:
@@ -403,6 +477,11 @@ def main() -> int:
         ("source_manifest_hash", test_source_manifest_hash_changes),
         ("node_integration", test_node_integration_lock_and_ci),
         ("cargo_integration_not_faked", test_cargo_integration_is_not_faked),
+        ("tauri_config_rejects_app_build", test_tauri_config_rejects_app_build),
+        ("tauri_config_accepts_top_level_build", test_tauri_config_accepts_valid_top_level_build),
+        ("tauri_config_wrong_webview_path", test_tauri_config_rejects_wrong_webview_path),
+        ("tauri_cli_config_rejects_schema_error", test_tauri_cli_config_startup_rejects_schema_error),
+        ("tauri_cli_config_accepts_valid_config", test_tauri_cli_config_startup_accepts_valid_config),
     ]
     results = []
     for name, function in tests:

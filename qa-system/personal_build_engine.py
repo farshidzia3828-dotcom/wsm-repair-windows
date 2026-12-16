@@ -34,6 +34,12 @@ DOCTOR = HERE / "personal_build_doctor.py"
 PREPARE = HERE / "prepare_personal_build.py"
 
 WINDOWS_TARGET = "x86_64-pc-windows-msvc"
+CANONICAL_SOURCE_HASH = "7048ae25216273ba2b38305ab99ffbc166a7d6bd423f46abc5788d979151a654"
+TAURI_APP_FORBIDDEN_KEYS = frozenset({"build", "bundle", "plugins", "tauri"})
+TAURI_BUILD_KEYS = frozenset({"frontendDist", "beforeBuildCommand", "beforeDevCommand",
+                              "devUrl", "beforeBundleCommand"})
+TAURI_INSTALL_MODES = frozenset({"downloadBootstrapper", "embedBootstrapper", "offlineInstaller"})
+CONFIG_REDACTION_MARKERS = ("token", "secret", "password", "api_key", "apikey", "authorization")
 STATES = [
     "PREFLIGHT",
     "COPY_SOURCE",
@@ -88,6 +94,73 @@ def manifest(root: Path) -> dict[str, str]:
 def aggregate(manifest_map: dict[str, str]) -> str:
     payload = "".join(f"{digest}  {rel}\n" for rel, digest in sorted(manifest_map.items()))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _redact_config(value):
+    if isinstance(value, dict):
+        result = {}
+        for key, item in value.items():
+            if any(marker in str(key).lower() for marker in CONFIG_REDACTION_MARKERS):
+                result[key] = "<redacted>"
+            else:
+                result[key] = _redact_config(item)
+        return result
+    if isinstance(value, list):
+        return [_redact_config(item) for item in value]
+    return value
+
+
+def validate_tauri_config(config: dict, mode: str) -> list[str]:
+    problems = []
+    if not isinstance(config, dict):
+        return ["tauri.conf.json root is not an object"]
+    app = config.get("app")
+    if not isinstance(app, dict):
+        problems.append("app is not an object")
+    else:
+        for key in sorted(TAURI_APP_FORBIDDEN_KEYS):
+            if key in app:
+                problems.append(f"app.{key} is not a valid Tauri v2 app property")
+        if "webviewInstallMode" in app:
+            problems.append("webviewInstallMode must live under bundle.windows")
+    build = config.get("build")
+    if build is not None and not isinstance(build, dict):
+        problems.append("build is not an object")
+    elif isinstance(build, dict):
+        unknown = sorted(set(build) - TAURI_BUILD_KEYS)
+        if unknown:
+            problems.append("build has unknown keys: " + ", ".join(unknown))
+    bundle = config.get("bundle")
+    if not isinstance(bundle, dict):
+        problems.append("bundle is not an object")
+    else:
+        windows = bundle.get("windows")
+        if not isinstance(windows, dict):
+            problems.append("bundle.windows is not an object")
+        else:
+            install_mode = windows.get("webviewInstallMode")
+            if not isinstance(install_mode, dict):
+                problems.append("bundle.windows.webviewInstallMode is missing or not an object")
+            else:
+                if install_mode.get("type") != mode:
+                    problems.append(f"bundle.windows.webviewInstallMode must be {mode!r}")
+                if not isinstance(install_mode.get("silent"), bool):
+                    problems.append("bundle.windows.webviewInstallMode.silent must be a boolean")
+        if "webviewInstallMode" in bundle:
+            problems.append("webviewInstallMode must live under bundle.windows")
+    if "webviewInstallMode" in config:
+        problems.append("webviewInstallMode must live under bundle.windows")
+    return problems
+
+
+def write_config_evidence(evidence: Path, before: dict, after: dict) -> dict[str, str]:
+    safe_before = _redact_config(before)
+    safe_after = _redact_config(after)
+    before_path = evidence / "config-before.json"
+    after_path = evidence / "config-after.json"
+    before_path.write_text(json.dumps(safe_before, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    after_path.write_text(json.dumps(safe_after, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return {"config_before": str(before_path), "config_after": str(after_path)}
 
 
 class Runner:
@@ -221,7 +294,11 @@ class Engine:
         if not self.workflow.is_file():
             problems.append(f"workflow missing: {self.workflow}")
         baseline = aggregate(manifest(self.source)) if self.source.is_dir() else None
-        integrity = {"source_hash_before": baseline, "file_count": len(manifest(self.source)) if self.source.is_dir() else 0}
+        canonical_match = baseline == CANONICAL_SOURCE_HASH
+        if not canonical_match and baseline is not None:
+            problems.append(f"source manifest sha256 {baseline} does not match canonical {CANONICAL_SOURCE_HASH}")
+        integrity = {"source_hash_before": baseline, "file_count": len(manifest(self.source)) if self.source.is_dir() else 0,
+                     "canonical_match": canonical_match}
         (self.evidence / "source-integrity.json").write_text(json.dumps(integrity, indent=2) + "\n", encoding="utf-8")
         if problems:
             return self._blocked("PREFLIGHT", problem="; ".join(problems), evidence=integrity)
@@ -246,19 +323,50 @@ class Engine:
             config = json.loads(config_path.read_text(encoding="utf-8-sig"))
         except Exception as exc:
             return self._blocked("PREPARE_CONFIG", problem=f"invalid tauri.conf.json: {exc}")
-        bundle = config.setdefault("bundle", {})
-        windows = bundle.setdefault("windows", {})
+        before = json.loads(json.dumps(config))
+        app = config.get("app")
+        if not isinstance(app, dict):
+            return self._blocked("PREPARE_CONFIG", problem="app is not an object",
+                                 evidence={"mode": self.mode, "config": str(config_path)})
+        security = app.get("security")
+        if security is not None and not isinstance(security, dict):
+            return self._blocked("PREPARE_CONFIG", problem="app.security is not an object",
+                                 evidence={"mode": self.mode, "config": str(config_path)})
+        if isinstance(security, dict):
+            security.pop("devCsp", None)
+        if app.get("devtools") is True:
+            app["devtools"] = False
+        build = config.get("build")
+        if build is not None and not isinstance(build, dict):
+            return self._blocked("PREPARE_CONFIG", problem="build is not an object",
+                                 evidence={"mode": self.mode, "config": str(config_path)})
+        if isinstance(build, dict):
+            build.pop("devUrl", None)
+        windows_list = app.get("windows")
+        if windows_list is None:
+            windows_list = []
+        elif not isinstance(windows_list, list):
+            return self._blocked("PREPARE_CONFIG", problem="app.windows is not an array",
+                                 evidence={"mode": self.mode, "config": str(config_path)})
+        for window in windows_list:
+            if isinstance(window, dict):
+                window.pop("additionalBrowserArgs", None)
+        bundle = config.get("bundle")
+        if not isinstance(bundle, dict):
+            return self._blocked("PREPARE_CONFIG", problem="bundle is not an object",
+                                 evidence={"mode": self.mode, "config": str(config_path)})
+        windows = bundle.get("windows")
+        if not isinstance(windows, dict):
+            return self._blocked("PREPARE_CONFIG", problem="bundle.windows is not an object",
+                                 evidence={"mode": self.mode, "config": str(config_path)})
         windows["webviewInstallMode"] = {"type": self.mode, "silent": True}
-        security = config.setdefault("app", {}).setdefault("security", {})
-        security.pop("devCsp", None)
-        build = config.setdefault("app", {}).setdefault("build", {})
-        if build.get("devtools") is True:
-            build["devtools"] = False
-        build.pop("devUrl", None)
-        for window in config.setdefault("app", {}).setdefault("windows", []) or []:
-            window.pop("additionalBrowserArgs", None)
+        problems = validate_tauri_config(config, self.mode)
+        evidence = write_config_evidence(self.evidence, before, config)
+        if problems:
+            return self._blocked("PREPARE_CONFIG", problem="; ".join(problems),
+                                 evidence={"mode": self.mode, "config": str(config_path), **evidence})
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        return self._ok("PREPARE_CONFIG", evidence={"mode": self.mode, "config": str(config_path)})
+        return self._ok("PREPARE_CONFIG", evidence={"mode": self.mode, "config": str(config_path), **evidence})
 
     def _capture_toolchain(self) -> dict:
         if os.name != "nt":
@@ -351,8 +459,10 @@ class Engine:
         if "version = 3" not in text and "version = 4" not in text:
             return self._blocked("VERIFY_CARGO_LOCK", problem="Cargo.lock header not recognised")
         digest = sha256_file(lock)
+        package_count = None
         try:
-            lock_data = json.loads(lock.read_text(encoding="utf-8"))
+            import tomllib
+            lock_data = tomllib.loads(lock.read_text(encoding="utf-8"))
             package_count = len(lock_data.get("package") or [])
         except Exception:
             package_count = None
@@ -380,14 +490,34 @@ class Engine:
             try:
                 payload = json.loads((metadata.get("stdout") or "").strip())
                 packages = payload.get("packages") or []
-                git_path = [package.get("name") for package in packages
-                            if str(package.get("source", "")).startswith(("git+", "path+"))]
-                targets = sorted({target for package in packages for target in package.get("targets", [])})
+                workspace_members = set(payload.get("workspace_members") or [])
+                workspace_ids = {str(package.get("id")) for package in packages
+                                 if package.get("name") in workspace_members}
+                git_path = []
+                targets = set()
+                for package in packages:
+                    source = package.get("source")
+                    package_id = str(package.get("id", ""))
+                    if isinstance(source, str) and source.startswith("git+"):
+                        git_path.append(package.get("name"))
+                    elif (source is None and package_id and package_id not in workspace_members
+                          and package_id not in workspace_ids and package.get("name") not in workspace_members):
+                        git_path.append(package.get("name"))
+                    for target in package.get("targets") or []:
+                        if isinstance(target, dict):
+                            for kind in target.get("kind") or []:
+                                if isinstance(kind, str):
+                                    targets.add(kind)
+                            for crate_type in target.get("crate_types") or []:
+                                if isinstance(crate_type, str):
+                                    targets.add(crate_type)
+                        elif isinstance(target, str):
+                            targets.add(target)
                 metadata_report = {
                     "workspace_members": payload.get("workspace_members") or [],
                     "package_count": len(packages),
-                    "git_or_path_packages": git_path,
-                    "targets": targets,
+                    "git_or_path_packages": sorted(str(name) for name in git_path),
+                    "targets": sorted(targets),
                 }
                 (self.evidence / "cargo-metadata-report.json").write_text(
                     json.dumps(metadata_report, indent=2) + "\n", encoding="utf-8")

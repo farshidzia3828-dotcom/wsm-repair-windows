@@ -398,6 +398,12 @@ jobs:
       PYTHONUTF8: '1'
       PYTHONIOENCODING: utf-8
     steps:
+      - name: Disable line-ending conversion
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -445,7 +451,7 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          python -c "import os,sys,json; sys.path.insert(0,'qa-system'); import personal_build_engine as m; from pathlib import Path; src=Path(os.environ['SOURCE68']); h=m.aggregate(m.manifest(src)); baseline=json.loads((Path(os.environ['BUILD_EVIDENCE'])/'source68-baseline.json').read_text(encoding='utf-8')); print('source68 aggregate: '+h); assert h==baseline['sha256'], 'source68 changed during the personal build'"
+          python -c "import os,sys,json; sys.path.insert(0,'qa-system'); import personal_build_engine as m; from pathlib import Path; src=Path(os.environ['SOURCE68']); h=m.aggregate(m.manifest(src)); baseline=json.loads((Path(os.environ['BUILD_EVIDENCE'])/'source68-baseline.json').read_text(encoding='utf-8')); print('source68 aggregate: '+h); assert h==baseline['sha256'], 'source68 changed during the personal build'; assert h==m.CANONICAL_SOURCE_HASH, 'source68 is not the canonical revision'"
 
       - name: Publish personal build summary
         if: always()
@@ -468,6 +474,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: personal-build-evidence
-          path: personal-build-evidence/
+          path: |
+            personal-build-evidence/
+            personal-build-evidence/**/*.stdout.log
+            personal-build-evidence/**/*.stderr.log
           if-no-files-found: warn
           retention-days: 7

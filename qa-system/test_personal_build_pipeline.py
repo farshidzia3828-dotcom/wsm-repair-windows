@@ -183,6 +183,23 @@ def main() -> int:
         tests.append(("prepare_rejects_nested_output", result.returncode != 0,
                        (result.stdout or result.stderr).strip().splitlines()[-1][:160]))
 
+        # 13. top-level build settings survive; app.devtools is disabled; no app.build is introduced.
+        top_source = make_source(base / "top-source")
+        top_config_path = top_source / "src-tauri" / "tauri.conf.json"
+        top_config = json.loads(top_config_path.read_text(encoding="utf-8"))
+        top_config["build"] = {"frontendDist": "../wsm-app/dist"}
+        top_config["app"]["devtools"] = True
+        top_config_path.write_text(json.dumps(top_config, indent=2) + "\n", encoding="utf-8")
+        result = run([str(PREPARE), "--source", str(top_source), "--output", str(base / "top-copy"),
+                      "--mode", "offlineInstaller", "--report", str(base / "top-report.json")])
+        prepared = json.loads((base / "top-copy" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")) if result.returncode == 0 else {}
+        tests.append(("prepare_preserves_top_level_build",
+                      result.returncode == 0 and "build" not in prepared.get("app", {})
+                      and prepared.get("build") == {"frontendDist": "../wsm-app/dist"}
+                      and prepared.get("app", {}).get("devtools") is False
+                      and prepared.get("bundle", {}).get("windows", {}).get("webviewInstallMode", {}).get("type") == "offlineInstaller",
+                      (result.stdout or result.stderr).strip().splitlines()[-1][:160]))
+
     failed = [name for name, ok, _ in tests if not ok]
     for name, ok, detail in tests:
         print(f"{'PASS' if ok else 'FAIL'}  {name}  {detail}")

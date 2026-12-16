@@ -247,6 +247,136 @@ def test_prepare_config_sets_offline_installer():
         return True
 
 
+def test_prepare_config_removes_app_build_and_keeps_top_level_build():
+    with tempfile.TemporaryDirectory(prefix="engine-config-build-") as tmp:
+        tmp = Path(tmp)
+        engine = make_engine(tmp)
+        config_path = engine.copy / "src-tauri" / "tauri.conf.json"
+        config = json.loads(config_path.read_text())
+        config["app"]["build"] = {"devtools": True, "devUrl": "http://localhost:1420"}
+        config_path.write_text(json.dumps(config, indent=2) + "\n")
+        run_state(engine, "PREPARE_CONFIG")
+        assert status_of(engine, "PREPARE_CONFIG") == engine_mod.BLOCKED
+        assert "app.build" in (engine.records[-1].get("detected_problem") or "")
+        return True
+
+
+def test_prepare_config_keeps_valid_top_level_build():
+    with tempfile.TemporaryDirectory(prefix="engine-config-top-") as tmp:
+        tmp = Path(tmp)
+        engine = make_engine(tmp)
+        config_path = engine.copy / "src-tauri" / "tauri.conf.json"
+        config = json.loads(config_path.read_text())
+        config["build"] = {"frontendDist": "../wsm-app/dist"}
+        config_path.write_text(json.dumps(config, indent=2) + "\n")
+        run_state(engine, "PREPARE_CONFIG")
+        assert status_of(engine, "PREPARE_CONFIG") == engine_mod.PASS
+        prepared = json.loads(config_path.read_text())
+        assert prepared["build"] == {"frontendDist": "../wsm-app/dist"}
+        assert "build" not in prepared["app"]
+        return True
+
+
+def test_prepare_config_rejects_wrong_webview_path():
+    with tempfile.TemporaryDirectory(prefix="engine-config-wim-") as tmp:
+        tmp = Path(tmp)
+        engine = make_engine(tmp)
+        config_path = engine.copy / "src-tauri" / "tauri.conf.json"
+        config = json.loads(config_path.read_text())
+        config["app"]["webviewInstallMode"] = {"type": "offlineInstaller", "silent": True}
+        config_path.write_text(json.dumps(config, indent=2) + "\n")
+        run_state(engine, "PREPARE_CONFIG")
+        assert status_of(engine, "PREPARE_CONFIG") == engine_mod.BLOCKED
+        assert "webviewInstallMode" in (engine.records[-1].get("detected_problem") or "")
+        return True
+
+
+def test_prepare_config_disables_app_devtools_without_creating_app_build():
+    with tempfile.TemporaryDirectory(prefix="engine-config-devtools-") as tmp:
+        tmp = Path(tmp)
+        engine = make_engine(tmp)
+        config_path = engine.copy / "src-tauri" / "tauri.conf.json"
+        config = json.loads(config_path.read_text())
+        config["app"]["devtools"] = True
+        config_path.write_text(json.dumps(config, indent=2) + "\n")
+        run_state(engine, "PREPARE_CONFIG")
+        assert status_of(engine, "PREPARE_CONFIG") == engine_mod.PASS
+        prepared = json.loads(config_path.read_text())
+        assert prepared["app"]["devtools"] is False
+        assert "build" not in prepared["app"]
+        return True
+
+
+def test_prepare_config_writes_redacted_before_and_after_evidence():
+    with tempfile.TemporaryDirectory(prefix="engine-config-evidence-") as tmp:
+        tmp = Path(tmp)
+        engine = make_engine(tmp)
+        run_state(engine, "PREPARE_CONFIG")
+        assert status_of(engine, "PREPARE_CONFIG") == engine_mod.PASS
+        before = json.loads((engine.evidence / "config-before.json").read_text())
+        after = json.loads((engine.evidence / "config-after.json").read_text())
+        assert before["bundle"]["windows"]["webviewInstallMode"]["type"] == "downloadBootstrapper"
+        assert after["bundle"]["windows"]["webviewInstallMode"]["type"] == "offlineInstaller"
+        assert "build" not in after["app"]
+        return True
+
+
+def test_metadata_targets_are_extracted_without_hashing_objects():
+    with tempfile.TemporaryDirectory(prefix="engine-metadata-") as tmp:
+        tmp = Path(tmp)
+        metadata = json.dumps({
+            "workspace_members": ["wsm-desktop"],
+            "packages": [
+                {"name": "wsm-desktop", "source": None, "id": "wsm-desktop 2.3.0 (path+file:///tmp/copy/src-tauri/Cargo.toml)",
+                 "targets": [{"kind": ["bin"], "crate_types": ["bin"]}]},
+                {"name": "serde", "source": "registry+https://github.com/rust-lang/crates.io-index",
+                 "id": "serde 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
+                 "targets": [{"kind": ["derive"], "crate_types": ["lib"]}]},
+            ],
+        })
+        def fake(command, cwd=None, timeout=900):
+            if command[:2] == ["cargo", "metadata"]:
+                return {"available": True, "exit_code": 0, "stdout": metadata, "stderr": ""}
+            return {"available": True, "exit_code": 0, "stdout": "", "stderr": ""}
+        engine = make_engine(tmp, FakeRunner(side_effects=[lambda command, cwd: None]))
+        engine.runner = fake
+        run_state(engine, "FETCH_RUST")
+        assert status_of(engine, "FETCH_RUST") == engine_mod.PASS
+        report = json.loads((engine.evidence / "cargo-metadata-report.json").read_text())
+        assert report["package_count"] == 2
+        assert report["targets"] == ["bin", "derive", "lib"]
+        assert report["git_or_path_packages"] == []
+        return True
+
+
+def test_cargo_lock_package_count_uses_toml():
+    with tempfile.TemporaryDirectory(prefix="engine-cargolock-") as tmp:
+        tmp = Path(tmp)
+        engine = make_engine(tmp)
+        lock = engine.copy / "src-tauri" / "Cargo.lock"
+        lock.write_text('version = 4\n\n[[package]]\nname = "wsm-desktop"\nversion = "2.3.0"\n\n[[package]]\nname = "serde"\nversion = "1.0.0"\n', encoding="utf-8")
+        run_state(engine, "VERIFY_CARGO_LOCK")
+        assert status_of(engine, "VERIFY_CARGO_LOCK") == engine_mod.PASS
+        report = json.loads((engine.evidence / "cargo-lock-report.json").read_text())
+        assert report["package_count"] == 2
+        return True
+
+
+def test_preflight_rejects_noncanonical_source_hash():
+    with tempfile.TemporaryDirectory(prefix="engine-preflight-") as tmp:
+        tmp = Path(tmp)
+        engine = make_engine(tmp)
+        original = engine_mod.CANONICAL_SOURCE_HASH
+        engine_mod.CANONICAL_SOURCE_HASH = "0" * 64
+        try:
+            run_state(engine, "PREFLIGHT")
+        finally:
+            engine_mod.CANONICAL_SOURCE_HASH = original
+        assert status_of(engine, "PREFLIGHT") == engine_mod.BLOCKED
+        assert "canonical" in (engine.records[-1].get("detected_problem") or "")
+        return True
+
+
 def test_expected_binary_unresolved_blocks():
     with tempfile.TemporaryDirectory(prefix="engine-build-") as tmp:
         tmp = Path(tmp)
@@ -300,12 +430,15 @@ def test_all_states_complete():
     with tempfile.TemporaryDirectory(prefix="engine-complete-") as tmp:
         tmp = Path(tmp)
         engine = make_engine(tmp)
-        original = engine_mod.STATES
+        original_states = engine_mod.STATES
+        original_hash = engine_mod.CANONICAL_SOURCE_HASH
+        engine_mod.CANONICAL_SOURCE_HASH = engine_mod.aggregate(engine_mod.manifest(engine.source))
         engine_mod.STATES = ["PREFLIGHT", "COMPLETE"]
         try:
             state = engine.run()
         finally:
-            engine_mod.STATES = original
+            engine_mod.STATES = original_states
+            engine_mod.CANONICAL_SOURCE_HASH = original_hash
         assert state["status"] == engine_mod.PASS
         return True
 
@@ -323,12 +456,15 @@ def test_failure_path_still_emits_evidence():
     with tempfile.TemporaryDirectory(prefix="engine-failure-") as tmp:
         tmp = Path(tmp)
         engine = make_engine(tmp)
-        original = engine_mod.STATES
+        original_states = engine_mod.STATES
+        original_hash = engine_mod.CANONICAL_SOURCE_HASH
+        engine_mod.CANONICAL_SOURCE_HASH = engine_mod.aggregate(engine_mod.manifest(engine.source))
         engine_mod.STATES = ["PREFLIGHT", "RESOLVE_CARGO_LOCK"]
         try:
             state = engine.run()
         finally:
-            engine_mod.STATES = original
+            engine_mod.STATES = original_states
+            engine_mod.CANONICAL_SOURCE_HASH = original_hash
         assert state["status"] == engine_mod.BLOCKED
         assert (engine.evidence / "personal-build-engine-state.json").is_file()
         assert (engine.evidence / "personal-build-engine-report.md").is_file()
@@ -510,6 +646,14 @@ def main() -> int:
         ("doctor_final_requires_locks", test_cargo_lockfile_required_for_doctor_final),
         ("cdp_marker", test_cdp_marker_blocks_static_gate),
         ("prepare_config_offline_installer", test_prepare_config_sets_offline_installer),
+        ("prepare_config_rejects_app_build", test_prepare_config_removes_app_build_and_keeps_top_level_build),
+        ("prepare_config_keeps_top_level_build", test_prepare_config_keeps_valid_top_level_build),
+        ("prepare_config_wrong_webview_path", test_prepare_config_rejects_wrong_webview_path),
+        ("prepare_config_before_after_evidence", test_prepare_config_writes_redacted_before_and_after_evidence),
+        ("prepare_config_disables_app_devtools", test_prepare_config_disables_app_devtools_without_creating_app_build),
+        ("metadata_targets_objects", test_metadata_targets_are_extracted_without_hashing_objects),
+        ("cargo_lock_toml_package_count", test_cargo_lock_package_count_uses_toml),
+        ("preflight_noncanonical_hash", test_preflight_rejects_noncanonical_source_hash),
         ("expected_binary_unresolved", test_expected_binary_unresolved_blocks),
         ("nsis_glob_unresolved", test_nsis_glob_unresolved_blocks),
         ("install_without_installer", test_install_without_installer_blocks),
