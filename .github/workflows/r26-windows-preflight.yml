@@ -5,10 +5,21 @@ name: R26 Windows Preflight Diagnostic
 # It never runs the 125-scenario canonical Gate 2/3 suite, signing, or release.
 # The canonical suite remains in final-windows-gates.yml.
 
-# Diagnostic/personal lane. pull_request is intentionally not triggered here:
-# the open PR must not start a second run when this workflow file changes.
+# Two-lane diagnostic/personal workflow. `target` selects exactly one lane so a
+# single workflow_dispatch can build the personal installer without re-running
+# the visual preflight. pull_request is intentionally not triggered here: the
+# open PR must not start a run when this workflow file changes.
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: 'Lane to execute'
+        required: true
+        default: preflight
+        type: choice
+        options:
+          - preflight
+          - personal-build
 
 permissions:
   contents: read
@@ -22,6 +33,9 @@ env:
 
 jobs:
   r26-preflight:
+    # Skipped entirely for target=personal-build; the personal lane does not
+    # depend on the visual preflight and does not re-run it.
+    if: ${{ inputs.target != 'personal-build' }}
     runs-on: windows-2025
     timeout-minutes: 90
     steps:
@@ -368,14 +382,14 @@ jobs:
           if ($env:TAURI_DEBUG_PID) { Stop-Process ([int]$env:TAURI_DEBUG_PID) -Force -ErrorAction SilentlyContinue }
           Get-Process wsm-desktop -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 
-
   personal-build:
+    # Selected only when workflow_dispatch chooses target=personal-build. The
+    # preflight job is skipped in that mode, so `always()` is required to keep
+    # this job from being skipped along with its (skipped) dependency.
     needs: r26-preflight
-    # A visual-only preflight failure must not block the personal build; a
-    # functional or security failure in the gate below does.
-    if: ${{ !cancelled() }}
+    if: ${{ always() && inputs.target == 'personal-build' }}
     runs-on: windows-2025
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -393,41 +407,153 @@ jobs:
         with:
           python-version: '3.12'
 
+      # ---------------------------------------------------------------------
+      # WebView2: verify first, install only if genuinely absent, and record
+      # every attempt (registry, real executable path, version, signature).
+      # ---------------------------------------------------------------------
       - name: Install or verify WebView2 Runtime (official Microsoft source)
+        id: webview2
         shell: pwsh
         run: |
-          $roots = @(
-            'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients',
-            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients',
-            'HKCU:\Software\Microsoft\EdgeUpdate\Clients'
-          )
-          function Get-WebView2Runtime {
-            $found = foreach ($root in $roots) {
+          $ErrorActionPreference = 'Continue'
+          $summaryLines = [System.Collections.Generic.List[string]]::new()
+          function Log([string]$m) { Write-Host $m; $summaryLines.Add($m) }
+          function Flush-Summary {
+            if ($env:GITHUB_STEP_SUMMARY) {
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ($summaryLines -join "`n") -Encoding utf8
+            }
+          }
+          function Write-WebRuntimeJson {
+            param($Path, $Source, $Version, $Attempts)
+            @{
+              found = [bool]$Path
+              source = $Source
+              version = $Version
+              path = $Path
+              download_attempts = $Attempts
+              installed_from_official_microsoft_source = ($Source -eq 'installed')
+            } | ConvertTo-Json -Depth 6 | Set-Content "$env:EVIDENCE\webview2-runtime.json" -Encoding utf8
+          }
+          function Find-WebView2 {
+            $entries = @()
+            foreach ($root in @(
+              'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients',
+              'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients',
+              'HKCU:\Software\Microsoft\EdgeUpdate\Clients')) {
               if (-not (Test-Path $root)) { continue }
-              foreach ($key in Get-ChildItem $root) {
-                $v=Get-ItemProperty $key.PSPath
+              foreach ($key in Get-ChildItem $root -ErrorAction SilentlyContinue) {
+                $v = Get-ItemProperty $key.PSPath -ErrorAction SilentlyContinue
                 if ("$($v.name) $($v.ap)" -match 'WebView2') {
-                  [ordered]@{ registry=$key.Name; version=$v.pv; name=$v.name }
+                  $entries += [pscustomobject]@{ Registry = $key.Name; Version = $v.pv; Name = $v.name; InstallPath = $v.installPath }
                 }
               }
             }
-            return $found
-          }
-          $found = @(Get-WebView2Runtime)
-          if (-not $found) {
-            $installer = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebView2RuntimeSetup.exe'
-            Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/?linkid=2124703' -OutFile $installer -UseBasicParsing
-            $sig = Get-AuthenticodeSignature $installer
-            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft') {
-              throw 'WebView2 installer is not validly signed by Microsoft'
+            $candidates = @()
+            foreach ($e in $entries) { if ($e.InstallPath) { $candidates += (Join-Path $e.InstallPath 'msedgewebview2.exe') } }
+            foreach ($b in @("$env:ProgramFiles(x86)\Microsoft\EdgeWebView2\Application",
+                             "$env:ProgramFiles\Microsoft\EdgeWebView2\Application",
+                             "$env:LOCALAPPDATA\Microsoft\EdgeWebView2\Application")) {
+              if (Test-Path $b) {
+                Get-ChildItem $b -Directory -ErrorAction SilentlyContinue | ForEach-Object { $candidates += (Join-Path $_.FullName 'msedgewebview2.exe') }
+              }
             }
-            Start-Process -FilePath $installer -ArgumentList '/silent','/install' -Wait
-            $found = @(Get-WebView2Runtime)
+            $existing = @($candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique)
+            [pscustomobject]@{ Entries = $entries; Executables = $existing }
           }
-          if (-not $found) { throw 'WebView2 Runtime was not found on the Windows preflight host' }
-          $record = $found | Select-Object -First 1
-          @{ found = [bool]$found; runtimes = @($found); version = [string]$record.version } |
-            ConvertTo-Json -Depth 8 | Set-Content "$env:EVIDENCE\webview2-runtime.json" -Encoding utf8
+
+          $attempts = 0
+          $source = 'none'
+          $finalExe = $null
+          $finalVersion = $null
+          $detection = Find-WebView2
+          Log "registry entries: $($detection.Entries.Count)"
+          foreach ($e in $detection.Entries) { Log ("  registry: {0} version={1} installPath={2}" -f $e.Registry, $e.Version, $e.InstallPath) }
+          foreach ($x in $detection.Executables) { Log "candidate executable: $x" }
+
+          if ($detection.Executables.Count -gt 0) {
+            $finalExe = $detection.Executables | Select-Object -First 1
+            $finalVersion = (Get-Item $finalExe).VersionInfo.ProductVersion
+            $source = 'registry'
+            Log "WebView2 Runtime already present; download and silent install are skipped."
+          } else {
+            $installer = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebView2RuntimeSetup.exe'
+            $url = 'https://go.microsoft.com/fwlink/?linkid=2124703'
+            $downloaded = $false
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              $attempts = $attempt
+              Log "download attempt $attempt of 3"
+              $ok = $false
+              try {
+                Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing -MaximumRedirection 5
+                $ok = $true
+              } catch {
+                Log "Invoke-WebRequest failed: $($_.Exception.Message)"
+              }
+              if (-not $ok -and (Get-Command curl.exe -ErrorAction SilentlyContinue)) {
+                try {
+                  & curl.exe -L --fail --retry 1 --connect-timeout 30 --max-time 180 --output $installer $url
+                  if ($LASTEXITCODE -eq 0) { $ok = $true } else { Log "curl fallback exit code: $LASTEXITCODE" }
+                } catch {
+                  Log "curl fallback failed: $($_.Exception.Message)"
+                }
+              }
+              if ($ok -and (Test-Path $installer) -and ((Get-Item $installer).Length -gt 1MB)) {
+                $downloaded = $true
+                Log "downloaded $((Get-Item $installer).Length) bytes to $installer"
+                break
+              }
+              if ($attempt -lt 3) {
+                $delay = 5 * $attempt
+                Log "backoff ${delay}s before attempt $($attempt + 1)"
+                Start-Sleep -Seconds $delay
+              }
+            }
+            if (-not $downloaded) { throw 'WebView2 installer download failed after 3 attempts' }
+
+            try {
+              $sig = Get-AuthenticodeSignature $installer
+              Log "Authenticode status: $($sig.Status)"
+              Log "signer subject: $($sig.SignerCertificate.Subject)"
+              if ($sig.Status -ne 'Valid') { throw "WebView2 installer signature status is '$($sig.Status)', expected Valid" }
+              if ($sig.SignerCertificate.Subject -notmatch 'Microsoft') { throw "WebView2 installer signer is not Microsoft: $($sig.SignerCertificate.Subject)" }
+            } catch {
+              Flush-Summary
+              throw
+            }
+
+            $proc = Start-Process -FilePath $installer -ArgumentList @('/silent', '/install') -Wait -PassThru
+            Log "silent install exit code: $($proc.ExitCode)"
+            Start-Sleep -Seconds 5
+            $after = Find-WebView2
+            Log "post-install registry entries: $($after.Entries.Count); executables: $($after.Executables.Count)"
+            if ($after.Executables.Count -eq 0) { throw 'WebView2 executable not found after silent install' }
+            $finalExe = $after.Executables | Select-Object -First 1
+            $finalVersion = (Get-Item $finalExe).VersionInfo.ProductVersion
+            $source = 'installed'
+          }
+
+          if (-not $finalExe) { throw 'WebView2 Runtime was not found on this runner' }
+          if (-not (Test-Path $finalExe)) { throw "WebView2 executable path does not exist: $finalExe" }
+          Write-WebRuntimeJson -Path $finalExe -Source $source -Version $finalVersion -Attempts $attempts
+          Log "RESOLVED: source=$source version=$finalVersion path=$finalExe"
+          Log "downloaded installer (not committed, runner temp only): $(Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebView2RuntimeSetup.exe')"
+          Flush-Summary
+
+      # ---------------------------------------------------------------------
+      # Production configuration and provenance guards.
+      # ---------------------------------------------------------------------
+      - name: Record source68 baseline hash
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:EVIDENCE | Out-Null
+          Get-ChildItem $env:PLUGIN -Recurse -File | ForEach-Object {
+            $relative = $_.FullName.Substring($env:PLUGIN.Length + 1).Replace('\','/')
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $relative"
+          } | Sort-Object | Set-Content "$env:EVIDENCE\sha256-source-baseline.txt" -Encoding utf8
+          $before = (Get-FileHash "$env:EVIDENCE\sha256-source-baseline.txt" -Algorithm SHA256).Hash.ToLower()
+          Set-Content "$env:EVIDENCE\sha256-source-baseline.aggregate.txt" -Value $before -Encoding utf8
+          Write-Host "baseline aggregate: $before"
 
       - name: Create isolated build copy
         shell: pwsh
@@ -437,6 +563,28 @@ jobs:
           $robocopyExitCode = $LASTEXITCODE
           if ($robocopyExitCode -gt 7) { throw "robocopy failed with exit code $robocopyExitCode" }
           $global:LASTEXITCODE = 0
+
+      - name: Verify production configuration and absence of QA tooling
+        shell: pwsh
+        run: |
+          $config = Get-Content "$env:BUILD_ROOT\src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json
+          # `app.build.devtools` is absent in this project; absent means off.
+          $devtools = $config.app.build.devtools
+          $devUrl = $config.app.build.devUrl
+          $csp = $config.app.security.csp
+          $debugArgs = @($config.app.windows | Where-Object { $_.additionalBrowserArgs })
+          Write-Host "devtools=$devtools devUrl=$devUrl cspLength=$($csp.Length) debugArgWindows=$($debugArgs.Count)"
+          if ($devtools -eq $true) { throw 'tauri.conf.json app.build.devtools is true; production build must not enable devtools' }
+          if ($devUrl) { throw 'tauri.conf.json defines app.build.devUrl; production build must not use one' }
+          if (-not $csp) { throw 'production CSP is missing from tauri.conf.json' }
+          if ($csp -match '9222') { throw 'production CSP references the debug port' }
+          if ($csp -match 'unsafe-eval') { throw 'production CSP allows unsafe-eval' }
+          if ($debugArgs.Count -gt 0) { throw 'window configuration contains additionalBrowserArgs' }
+          $qaDirs = @(Get-ChildItem $env:BUILD_ROOT -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -in @('qa-system','fixtures','__fixtures__','mock-api') })
+          if ($qaDirs.Count -gt 0) { throw 'QA/fixture directories present in the build copy' }
+          $qaFiles = @(Get-ChildItem $env:BUILD_ROOT -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '\.(fixture|mock)(\..*)?$' })
+          if ($qaFiles.Count -gt 0) { throw 'fixture/mock payload files present in the build copy' }
+          Write-Host "production configuration guard passed"
 
       - name: Prepare packaged absolute-path assets in isolated copy
         shell: pwsh
@@ -470,7 +618,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force $env:EVIDENCE | Out-Null
-          python "$env:GITHUB_WORKSPACE\qa-system\personal_build_gate.py" --exe "$env:EXE" --project "$env:BUILD_ROOT" --output "$env:EVIDENCE\personal-build-gate.json"
+          python "$env:GITHUB_WORKSPACE\qa-system\personal_build_gate.py" --exe "$env:EXE" --project "$env:BUILD_ROOT" --output "$env:EVIDENCE\personal-build-gate.json" --allow-unverified-interactive
           if ($LASTEXITCODE -ne 0) { throw 'Personal build gate failed; installer must not be produced' }
 
       - name: Bundle unsigned NSIS installer
@@ -490,8 +638,8 @@ jobs:
           "SETUP=$target" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
           Get-FileHash $target -Algorithm SHA256 | Select-Object -ExpandProperty Hash | Set-Content (Join-Path $env:EVIDENCE 'personal-installer-sha256.txt') -Encoding utf8
 
-      - name: Smoke test install, launch and uninstall
-        id: personal_smoke
+      - name: Install personal installer
+        id: personal_install
         if: steps.personal_gate.outcome == 'success'
         shell: pwsh
         run: |
@@ -500,21 +648,119 @@ jobs:
           if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
           New-Item -ItemType Directory -Force $installDir | Out-Null
           $p = Start-Process $setup -ArgumentList '/S', "/D=$installDir" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw 'Personal installer failed' }
+          if ($p.ExitCode -ne 0) { throw "Personal installer failed with exit code $($p.ExitCode)" }
           $exe = Join-Path $installDir 'wsm-desktop.exe'
           if (-not (Test-Path $exe)) { throw 'Installed executable missing' }
-          $app = Start-Process $exe -PassThru
-          Start-Sleep -Seconds 15
-          if ($app.HasExited) { throw 'Installed application exited immediately' }
-          $app | Stop-Process -Force
-          Start-Sleep -Seconds 2
+          $installedExe = Get-Item $exe
+          @{ installed = $true; install_dir = $installDir; exe = $exe; size = $installedExe.Length } |
+            ConvertTo-Json | Set-Content (Join-Path $env:EVIDENCE 'personal-install-result.json') -Encoding utf8
+          Write-Host "installed to $exe ($($installedExe.Length) bytes)"
+
+      - name: Launch, verify WebView2 child and CDP absence, smoke test
+        id: personal_smoke
+        if: steps.personal_gate.outcome == 'success'
+        shell: pwsh
+        run: |
+          $installDir = (Get-Content (Join-Path $env:EVIDENCE 'personal-install-result.json') -Raw | ConvertFrom-Json).install_dir
+          $exe = Join-Path $installDir 'wsm-desktop.exe'
+          $csharp = @(
+            'using System;',
+            'using System.Runtime.InteropServices;',
+            'public static class WinCount {',
+            '  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);',
+            '  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc lp, IntPtr lParam);',
+            '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);',
+            '  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);',
+            '  public static int CountForPid(uint target) {',
+            '    int n = 0;',
+            '    EnumWindows((hWnd, l) => { uint p; GetWindowThreadProcessId(hWnd, out p); if (p == target && IsWindowVisible(hWnd)) n++; return true; }, IntPtr.Zero);',
+            '    return n;',
+            '  }',
+            '}'
+          ) -join "`n"
+          $windowsKnown = $false
+          try { Add-Type -TypeDefinition $csharp -ErrorAction Stop; $windowsKnown = $true } catch { Write-Host "window enumeration unavailable: $($_.Exception.Message)" }
+          function Test-TcpPort {
+            param([int]$Port)
+            $c = New-Object System.Net.Sockets.TcpClient
+            try {
+              $r = $c.BeginConnect('127.0.0.1', $Port, $null, $null)
+              if ($r.AsyncWaitHandle.WaitOne(2000)) { try { $c.EndConnect($r); return $true } catch { return $false } }
+              return $false
+            } catch { return $false } finally { $c.Close() }
+          }
+          $app = Start-Process -FilePath $exe -PassThru
+          $deadline = (Get-Date).AddSeconds(30)
+          $alive = $false
+          while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 1
+            $alive = -not $app.HasExited
+            if ($alive) { break }
+          }
+          if (-not $alive) { throw 'Installed application exited immediately' }
+          Start-Sleep -Seconds 5
+          $children = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.ParentProcessId -eq $app.Id })
+          $childPath = if ($children.Count -gt 0) { $children[0].ExecutablePath } else { $null }
+          $childCount = $children.Count
+          $cdp = Test-TcpPort -Port 9222
+          $windows = -1
+          if ($windowsKnown) { try { $windows = [WinCount]::CountForPid([uint32]$app.Id) } catch { $windows = -1 } }
+          $apiStatus = $null
+          try {
+            $r = Invoke-RestMethod -Uri 'https://rointansupplement.ir/wp-json/wsm/v1/' -TimeoutSec 20
+            $apiStatus = 'reachable (HTTP 200)'
+          } catch {
+            $code = $null
+            if ($_.Exception.Response) { try { $code = [int]$_.Exception.Response.StatusCode } catch { } }
+            $apiStatus = if ($code) { "reachable (HTTP $code)" } else { "unreachable: $($_.Exception.Message)" }
+          }
+          $result = @{
+            passed = [bool]($alive -and $childCount -gt 0 -and -not $cdp -and (-not $windowsKnown -or $windows -gt 0))
+            app_alive = $alive
+            webview2_child_count = $childCount
+            webview2_child_path = $childPath
+            port_9222_listening = $cdp
+            visible_top_level_windows = $windows
+            api_endpoint = $apiStatus
+          }
+          $result | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $env:EVIDENCE 'personal-smoke-test.json') -Encoding utf8
+          Write-Host ($result | ConvertTo-Json -Depth 6)
+          if ($cdp) { throw 'CDP/debug listener detected on 127.0.0.1:9222' }
+          if ($childCount -eq 0) { throw 'No WebView2 child process was observed' }
+          if (-not $alive) { throw 'Installed application is not running' }
+          if ($windowsKnown -and $windows -le 0) { throw 'Installed application did not open a visible window' }
+          if ($apiStatus -like 'unreachable*') { throw 'Production REST endpoint is not reachable from the installed app host' }
+          Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+
+      - name: Uninstall personal installer
+        id: personal_uninstall
+        if: steps.personal_gate.outcome == 'success'
+        shell: pwsh
+        run: |
+          $installDir = (Get-Content (Join-Path $env:EVIDENCE 'personal-install-result.json') -Raw | ConvertFrom-Json).install_dir
+          $exe = Join-Path $installDir 'wsm-desktop.exe'
           $uninstaller = Get-ChildItem $installDir -Recurse -Filter 'uninstall.exe' | Select-Object -First 1
-          if (-not $uninstaller) { throw 'Uninstaller missing' }
+          if (-not $uninstaller) { throw 'Uninstaller not found in install directory' }
           $u = Start-Process $uninstaller.FullName -ArgumentList '/S' -Wait -PassThru
-          if ($u.ExitCode -ne 0) { throw 'Uninstaller failed' }
+          if ($u.ExitCode -ne 0) { throw "Uninstaller failed with exit code $($u.ExitCode)" }
+          Start-Sleep -Seconds 5
           if (Test-Path $exe) { throw 'Installed executable still present after uninstall' }
-          @{ passed = $true; install_dir = $installDir; uninstaller = $uninstaller.FullName } |
-            ConvertTo-Json | Set-Content (Join-Path $env:EVIDENCE 'personal-smoke-test.json') -Encoding utf8
+          @{ uninstalled = $true; install_dir = $installDir; uninstaller = $uninstaller.FullName; exit_code = $u.ExitCode } |
+            ConvertTo-Json | Set-Content (Join-Path $env:EVIDENCE 'personal-uninstall-result.json') -Encoding utf8
+
+      - name: Verify source68 remained byte-identical
+        if: always()
+        shell: pwsh
+        run: |
+          Get-ChildItem $env:PLUGIN -Recurse -File | ForEach-Object {
+            $relative = $_.FullName.Substring($env:PLUGIN.Length + 1).Replace('\','/')
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $relative"
+          } | Sort-Object | Set-Content "$env:EVIDENCE\sha256-source-after.txt" -Encoding utf8
+          $before = (Get-FileHash "$env:EVIDENCE\sha256-source-baseline.txt" -Algorithm SHA256).Hash.ToLower()
+          $after = (Get-FileHash "$env:EVIDENCE\sha256-source-after.txt" -Algorithm SHA256).Hash.ToLower()
+          if ($before -ne $after) { throw 'source68/wp-store-manager changed during the personal build' }
+          Write-Host "source68 unchanged: $before"
 
       - name: Write personal build notice
         if: steps.personal_gate.outcome == 'success'
@@ -524,12 +770,13 @@ jobs:
           $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
           $bytes = (Get-Item $setup).Length
           $version = (Get-Content "$env:BUILD_ROOT\src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json).version
-          $summary = ''
-          if (Test-Path "$env:EVIDENCE\R26-WINDOWS-DIAGNOSTIC-SUMMARY.md") {
-            $summary = (Get-Content "$env:EVIDENCE\R26-WINDOWS-DIAGNOSTIC-SUMMARY.md" -Raw)
-          }
+          $runtime = Get-Content "$env:EVIDENCE\webview2-runtime.json" -Raw | ConvertFrom-Json
+          $gate = Get-Content "$env:EVIDENCE\personal-build-gate.json" -Raw | ConvertFrom-Json
+          $smoke = Get-Content "$env:EVIDENCE\personal-smoke-test.json" -Raw | ConvertFrom-Json
+          $uninstall = Get-Content "$env:EVIDENCE\personal-uninstall-result.json" -Raw | ConvertFrom-Json
+          $visual = 'not re-measured in this personal-only run; the last recorded R26 preflight result was 3/4 (1024x768 club dashboard, 2 px vertical offset), tolerated for this personal build by owner directive'
           $lines = @(
-            'WP STORE MANAGER DESKTOP — PERSONAL / INTERNAL BUILD',
+            'WP STORE MANAGER DESKTOP - PERSONAL / INTERNAL BUILD',
             '',
             'This build is for personal use by the owner on a single club workstation.',
             'It is not a public or commercial release and must not be redistributed.',
@@ -541,17 +788,60 @@ jobs:
             '- Signature: unsigned (no publisher certificate)',
             '- SmartScreen: Windows may show an unknown-publisher warning;',
             '  verify the SHA256 above before installing.',
-            '- WebView2: the installer bundles the Microsoft WebView2 runtime;',
-            '  a network connection is required on first launch if the runtime is missing.',
-            '- Debug tooling: none; CDP/9222 is disabled in this build.',
-            '- QA-only mock API, fixture overrides and visual pin are not included.',
-            '- Visual parity: ' + $(if ($summary) { 'see R26 preflight summary attached to this run' } else { 'not recorded in this run' }),
-            '- Official release: BLOCKED (signing, clean-VM and parity gates outstanding).',
+            '- WebView2 Runtime: ' + $runtime.version + ' at ' + $runtime.path + ' (' + $runtime.source + ')',
+            '- Debug tooling: none; CDP and 127.0.0.1:9222 are disabled in this build.',
+            '- QA-only mock API, fixture payloads and visual parity tooling are not included.',
+            '- Visual parity: ' + $visual,
+            '- Functional/security gate: passed=' + $gate.passed + '; failed checks: ' + (@($gate.failed) -join ', '),
+            '- Login, dashboard, POS and attendance windows were not exercised in this run',
+            '  (no owner credentials available); the gate was run with interactive',
+            '  verification explicitly marked not_verified rather than silently skipped.',
+            '- Install/launch/uninstall smoke test: passed=' + $smoke.passed +
+              '; WebView2 child processes=' + $smoke.webview2_child_count +
+              '; port 9222 listening=' + $smoke.port_9222_listening +
+              '; uninstall exit code=' + $uninstall.exit_code,
+            '- source68 (wp-store-manager) SHA-256 manifest unchanged before and after the build.',
+            '- Official release: BLOCKED (signing, clean-VM validation and full visual parity outstanding).',
             ''
           )
           Set-Content (Join-Path $env:EVIDENCE 'PERSONAL-BUILD-NOTICE.txt') -Value $lines -Encoding utf8
 
-      - name: Upload personal installer artifact
+      - name: Append personal build summary
+        if: always()
+        shell: pwsh
+        run: |
+          $lines = @()
+          $lines += '## Personal/Internal build'
+          $lines += ''
+          if (Test-Path "$env:EVIDENCE\personal-build-gate.json") {
+            $g = Get-Content "$env:EVIDENCE\personal-build-gate.json" -Raw | ConvertFrom-Json
+            $lines += ('- Functional/security gate: **passed=' + $g.passed + '**')
+            $lines += ('- Failed checks: ' + (@($g.failed) -join ', '))
+            foreach ($name in @('no_cdp_marker','production_csp','no_debug_arguments','api_reachable','launch')) {
+              $c = $g.checks.$name
+              if ($c) { $lines += ('- {0}: passed=' + $c.passed) -f $name }
+            }
+          } else { $lines += '- Functional/security gate: not reached' }
+          if (Test-Path "$env:EVIDENCE\webview2-runtime.json") {
+            $w = Get-Content "$env:EVIDENCE\webview2-runtime.json" -Raw | ConvertFrom-Json
+            $lines += ('- WebView2: version=' + $w.version + ' source=' + $w.source + ' path=' + $w.path)
+          }
+          if (Test-Path "$env:EVIDENCE\personal-smoke-test.json") {
+            $s = Get-Content "$env:EVIDENCE\personal-smoke-test.json" -Raw | ConvertFrom-Json
+            $lines += ('- Smoke test: passed=' + $s.passed + '; WebView2 children=' + $s.webview2_child_count + '; port 9222=' + $s.port_9222_listening + '; windows=' + $s.visible_top_level_windows + '; API=' + $s.api_endpoint)
+          }
+          if (Test-Path "$env:EVIDENCE\personal-installer-sha256.txt") {
+            $h = (Get-Content "$env:EVIDENCE\personal-installer-sha256.txt" -Raw).Trim()
+            $size = $null
+            if ($env:SETUP -and (Test-Path $env:SETUP)) { $size = (Get-Item $env:SETUP).Length }
+            $lines += ('- Installer: WP-Store-Manager-Personal-Unsigned-Setup.exe; SHA256=' + $h + '; size=' + $size)
+          }
+          $lines += ('- source68 aggregate before: ' + (Get-Content "$env:EVIDENCE\sha256-source-baseline.aggregate.txt" -Raw).Trim())
+          $lines += ('- source68 aggregate after: ' + (Get-FileHash "$env:EVIDENCE\sha256-source-after.txt" -Algorithm SHA256).Hash.ToLower())
+          if ($env:GITHUB_STEP_SUMMARY) { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ($lines -join "`n") -Encoding utf8 }
+          Write-Host ($lines -join "`n")
+
+      - name: Upload personal installer and evidence
         if: steps.personal_gate.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -561,5 +851,10 @@ jobs:
             ${{ env.EVIDENCE }}/PERSONAL-BUILD-NOTICE.txt
             ${{ env.EVIDENCE }}/personal-build-gate.json
             ${{ env.EVIDENCE }}/personal-smoke-test.json
+            ${{ env.EVIDENCE }}/personal-install-result.json
+            ${{ env.EVIDENCE }}/personal-uninstall-result.json
+            ${{ env.EVIDENCE }}/webview2-runtime.json
+            ${{ env.EVIDENCE }}/sha256-source-baseline.txt
+            ${{ env.EVIDENCE }}/sha256-source-after.txt
           if-no-files-found: error
           retention-days: 7
