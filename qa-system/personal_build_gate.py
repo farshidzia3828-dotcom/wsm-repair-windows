@@ -9,7 +9,12 @@ properties that must hold before an unsigned personal installer may be produced:
   * the production window configuration carries no debug arguments;
   * the packaged app launches and brings up a WebView2 child process;
   * no debug listener appears on 127.0.0.1:9222 while running;
-  * the production REST endpoint is reachable.
+  * the production REST endpoint is reachable (skipped by ``--static-only``).
+
+``--static-only`` runs only the checks that do not need a running WebView2
+runtime (marker scan, CSP, window configuration). It is used before bundling so
+a missing runtime on the runner cannot block the build; launch, REST and
+listener probes then run after the installer has provisioned the runtime.
 
 Authentication and the interactive POS/attendance windows cannot be exercised
 without owner credentials; they are reported as ``not_verified`` and therefore
@@ -122,6 +127,15 @@ def main() -> int:
     parser.add_argument("--project", type=Path, default=Path("."))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
+        "--static-only",
+        action="store_true",
+        help=(
+            "Skip the launch and REST-reachability probes. Intended for the "
+            "pre-bundle stage, where the WebView2 runtime is not required yet; "
+            "the runtime probes run after installation in the smoke test."
+        ),
+    )
+    parser.add_argument(
         "--allow-unverified-interactive",
         action="store_true",
         help=(
@@ -166,8 +180,18 @@ def main() -> int:
         "passed": all("additionalBrowserArgs" not in window for window in windows),
         "window_count": len(windows),
     }
-    checks["api_reachable"] = _api_reachable()
-    checks["launch"] = _launch_check(args.exe)
+    if args.static_only:
+        checks["api_reachable"] = {
+            "skipped": True,
+            "reason": "static-only gate; REST reachability is checked after installation",
+        }
+        checks["launch"] = {
+            "skipped": True,
+            "reason": "static-only gate; launch is checked after installation",
+        }
+    else:
+        checks["api_reachable"] = _api_reachable()
+        checks["launch"] = _launch_check(args.exe)
     checks["authentication"] = _auth_probe()
     checks["authentication"]["verified"] = False
     checks["authentication"]["note"] = (
@@ -179,15 +203,11 @@ def main() -> int:
         "note": "interactive windows require an authenticated session",
     }
 
-    required = [
-        "no_cdp_marker",
-        "production_csp",
-        "no_debug_arguments",
-        "api_reachable",
-        "launch",
-    ]
+    required = ["no_cdp_marker", "production_csp", "no_debug_arguments"]
+    if not args.static_only:
+        required += ["api_reachable", "launch"]
     failed = [name for name in required if not checks[name].get("passed")]
-    if checks["launch"].get("port_9222_listening"):
+    if not args.static_only and checks["launch"].get("port_9222_listening"):
         failed.append("port_9222_listening")
     auth_ok = checks["authentication"].get("verified") is True
     ui_ok = checks["pos_attendance_windows"].get("verified") is True
@@ -199,6 +219,7 @@ def main() -> int:
             checks["pos_attendance_windows"]["mode"] = "not_verified_by_operator_override"
 
     report = {
+        "mode": "static" if args.static_only else "full",
         "passed": not failed,
         "failed": failed,
         "exe": str(args.exe),
