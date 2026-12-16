@@ -22,6 +22,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import platform
 import re
 import shutil
 import subprocess
@@ -515,43 +517,222 @@ def check_security(source: Path, copy: Path, workflow_raw: str) -> list[dict]:
 TAURI_CONFIG_ERROR = re.compile(r"tauri\.conf\.json.*error|error.*tauri\.conf\.json|Additional properties are not allowed", re.I)
 
 
-def _run_tauri_config_startup(copy: Path, final_mode: bool) -> dict:
-    candidates = [copy / "node_modules" / ".bin" / "tauri",
-                  copy / "node_modules" / ".bin" / "tauri.cmd",
-                  copy / "node_modules" / ".bin" / "tauri.exe",
-                  copy / "node_modules" / "@tauri-apps" / "cli" / "tauri.js"]
-    cli = next((candidate for candidate in candidates if candidate.is_file()), None)
-    if cli is None:
-        found = shutil.which("tauri")
-        if found:
-            cli = Path(found)
-    if cli is None:
-        return {"available": False, "severity": "blocking" if final_mode else "warning",
+TAURI_CLI_PLATFORM_DIRS = (
+    "cli-win32-x64-msvc",
+    "cli-win32-arm64-msvc",
+    "cli-win32-aarch64-msvc",
+    "cli-win32-x64-gnu",
+)
+
+
+def windows_host() -> bool:
+    """True when the doctor runs on Windows (patched by unit tests)."""
+    return os.name == "nt" or sys.platform.startswith("win")
+
+
+def host_arch() -> str:
+    """Best-effort CPU label used to order platform-specific CLI binaries."""
+    machine = (os.environ.get("PROCESSOR_ARCHITECTURE") or platform.machine() or "").lower()
+    if machine in {"arm64", "aarch64"}:
+        return "arm64"
+    if machine in {"x86_64", "amd64", "x64"}:
+        return "x64"
+    return machine
+
+
+def node_executable() -> str | None:
+    """Resolve the real Node.js executable; never substitute the Python runtime."""
+    found = shutil.which("node")
+    if found:
+        return found
+    if windows_host():
+        try:
+            completed = subprocess.run(["where.exe", "node"], capture_output=True, text=True, timeout=30)
+        except OSError:
+            return None
+        for line in (completed.stdout or "").splitlines():
+            candidate = line.strip().strip('"')
+            if candidate and Path(candidate).is_file():
+                return candidate
+    return None
+
+
+def tauri_cli_candidates(copy: Path) -> list[dict]:
+    """Return Tauri CLI candidates in execution order with compatibility metadata.
+
+    npm installs a Windows shim as three files: an extensionless POSIX shell
+    script, ``tauri.cmd`` and ``tauri.ps1``.  CreateProcess cannot execute the
+    extensionless shell script and reports ``[WinError 193] %1 is not a valid
+    Win32 application``, so on Windows the real ``.exe`` (the platform binary
+    shipped by the optional ``@tauri-apps/cli-<platform>`` package) and the
+    ``.cmd`` shim are the only valid candidates.  On POSIX the extensionless
+    executable script is the normal entry point.
+    """
+    arch = host_arch()
+    bin_dir = copy / "node_modules" / ".bin"
+
+    def make(path: Path, kind: str, platform_dir: str | None = None,
+             candidate_arch: str | None = None) -> dict:
+        compatible = True
+        if candidate_arch and arch:
+            compatible = candidate_arch == arch
+        return {"path": path, "kind": kind, "platform_dir": platform_dir,
+                "arch": candidate_arch, "compatible": compatible, "exists": path.is_file(),
+                "execution": {"exe": "direct", "script": "direct", "cmd": "cmd", "js": "node"}[kind]}
+
+    ordered: list[dict] = []
+    if windows_host():
+        ordered.append(make(bin_dir / "tauri.exe", "exe"))
+        platform_entries = [
+            make(copy / "node_modules" / "@tauri-apps" / directory / "tauri.exe", "exe", directory,
+                 "x64" if directory.endswith(("x64-msvc", "x64-gnu")) else "arm64")
+            for directory in TAURI_CLI_PLATFORM_DIRS
+        ]
+        platform_entries.sort(key=lambda item: 0 if item["compatible"] else 1)
+        ordered.extend(platform_entries)
+        ordered.append(make(bin_dir / "tauri.cmd", "cmd"))
+        ordered.append(make(bin_dir / "tauri.bat", "cmd"))
+        ordered.append(make(copy / "node_modules" / "@tauri-apps" / "cli" / "tauri.js", "js"))
+    else:
+        ordered.append(make(bin_dir / "tauri", "script"))
+        ordered.append(make(bin_dir / "tauri.exe", "exe"))
+        ordered.append(make(copy / "node_modules" / "@tauri-apps" / "cli" / "tauri.js", "js"))
+
+    found = [candidate for candidate in ordered if candidate["exists"]]
+    if not found:
+        executable = shutil.which("tauri")
+        if executable:
+            suffix = Path(executable).suffix.lower()
+            kind = ("cmd" if suffix in {".cmd", ".bat"} else "exe" if suffix == ".exe"
+                    else "js" if suffix == ".js" else "other")
+            if kind != "other":
+                found = [make(Path(executable), kind)]
+    return found
+
+
+def _tauri_cli_command(candidate: dict) -> list[str] | None:
+    kind = candidate["kind"]
+    path = str(candidate["path"])
+    if kind in {"exe", "script"}:
+        return [path, "info"]
+    if kind == "cmd":
+        comspec = os.environ.get("COMSPEC") or "cmd.exe"
+        return [comspec, "/d", "/s", "/c", subprocess.list2cmdline([path, "info"])]
+    if kind == "js":
+        node = node_executable()
+        if not node:
+            return None
+        return [node, path, "info"]
+    return None
+
+
+def _record_attempt(evidence: Path | None, index: int, candidate: dict, *, command=None,
+                    exit_code=None, stdout: str = "", stderr: str = "",
+                    classification: str = "", error: str | None = None) -> dict:
+    attempt = {"index": index, "path": str(candidate["path"]), "kind": candidate["kind"],
+               "platform_dir": candidate.get("platform_dir"), "arch": candidate.get("arch"),
+               "compatible": candidate.get("compatible"), "exists": candidate.get("exists"),
+               "execution": candidate.get("execution"), "command": command,
+               "exit_code": exit_code, "classification": classification}
+    if error:
+        attempt["error"] = error
+    if evidence is not None:
+        stdout_path = evidence / f"tauri-cli-{index}.stdout.log"
+        stderr_path = evidence / f"tauri-cli-{index}.stderr.log"
+        stdout_path.write_text(stdout or "", encoding="utf-8")
+        stderr_path.write_text(stderr or "", encoding="utf-8")
+        attempt["stdout_log"] = str(stdout_path)
+        attempt["stderr_log"] = str(stderr_path)
+    else:
+        attempt["stdout_log"] = None
+        attempt["stderr_log"] = None
+    return attempt
+
+
+def _run_tauri_config_startup(copy: Path, final_mode: bool, evidence: Path | None = None) -> dict:
+    candidates = tauri_cli_candidates(copy)
+    if not candidates:
+        return {"available": False, "passed": False,
+                "severity": "blocking" if final_mode else "warning",
+                "reason": "cli-not-installed", "path": None, "candidate": None, "attempts": [],
+                "recommended_action": "install the Tauri CLI in the isolated copy (npm ci) and re-run",
                 "evidence": "tauri CLI not installed in the build copy"}
-    try:
-        if cli.suffix.lower() in {".cmd", ".bat"}:
-            command = ["cmd.exe", "/d", "/s", "/c", subprocess.list2cmdline([str(cli), "info"])]
-        elif cli.suffix.lower() == ".js":
-            command = [sys.executable, str(cli), "info"]
-        else:
-            command = [str(cli), "info"]
-        completed = subprocess.run(command, cwd=str(copy), capture_output=True, text=True, timeout=180)
-    except Exception as exc:
-        return {"available": False, "severity": "blocking" if final_mode else "warning",
-                "evidence": f"tauri CLI config startup could not run: {type(exc).__name__}: {exc}"}
-    output = (completed.stdout or "") + "\n" + (completed.stderr or "")
-    if TAURI_CONFIG_ERROR.search(output):
-        return {"available": True, "passed": False, "severity": "blocking",
-                "exit_code": completed.returncode, "evidence": output.strip()[:500]}
-    if completed.returncode == 0:
-        return {"available": True, "passed": True, "severity": "info",
-                "exit_code": 0, "evidence": "tauri CLI parsed tauri.conf.json and completed startup"}
-    return {"available": True, "passed": False, "severity": "warning" if not final_mode else "blocking",
-            "exit_code": completed.returncode,
-            "evidence": f"tauri CLI exited {completed.returncode} without a config-schema error; environment check only"}
-
-
-def check_tauri_config(source: Path, copy: Path, final_mode: bool = False) -> list[dict]:
+    attempts: list[dict] = []
+    execution_failures: list[str] = []
+    exit_codes: list[str] = []
+    for index, candidate in enumerate(candidates, start=1):
+        command = _tauri_cli_command(candidate)
+        if command is None:
+            attempt = _record_attempt(evidence, index, candidate, classification="node-not-found",
+                                      error="node executable not found")
+            attempts.append(attempt)
+            execution_failures.append(f"{candidate['path']}: node executable not found")
+            continue
+        try:
+            completed = subprocess.run(command, cwd=str(copy), capture_output=True, text=True, timeout=180)
+        except OSError as exc:
+            attempt = _record_attempt(evidence, index, candidate, command=command,
+                                      classification="cli-not-executable",
+                                      error=f"{type(exc).__name__}: {exc}")
+            attempts.append(attempt)
+            execution_failures.append(f"{candidate['path']}: {type(exc).__name__}: {exc}")
+            continue
+        output = (completed.stdout or "") + "\n" + (completed.stderr or "")
+        if TAURI_CONFIG_ERROR.search(output):
+            attempt = _record_attempt(evidence, index, candidate, command=command,
+                                      exit_code=completed.returncode, stdout=completed.stdout or "",
+                                      stderr=completed.stderr or "", classification="config-schema-error")
+            attempts.append(attempt)
+            return {"available": True, "passed": False, "severity": "blocking",
+                    "reason": "config-schema-error", "path": str(candidate["path"]), "candidate": candidate,
+                    "attempts": attempts,
+                    "recommended_action": "fix tauri.conf.json until the Tauri CLI parses it",
+                    "evidence": f"{candidate['path'].name} ({candidate['kind']}) rejected the config: "
+                                f"{output.strip()[:400]}"}
+        if completed.returncode == 0:
+            attempt = _record_attempt(evidence, index, candidate, command=command, exit_code=0,
+                                      stdout=completed.stdout or "", stderr=completed.stderr or "",
+                                      classification="startup-success")
+            attempts.append(attempt)
+            return {"available": True, "passed": True, "severity": "info",
+                    "reason": "startup-success", "path": str(candidate["path"]), "candidate": candidate,
+                    "attempts": attempts, "recommended_action": "none",
+                    "evidence": f"{candidate['path'].name} ({candidate['kind']}, {candidate['execution']}) "
+                                f"parsed tauri.conf.json and completed startup"}
+        attempt = _record_attempt(evidence, index, candidate, command=command,
+                                  exit_code=completed.returncode, stdout=completed.stdout or "",
+                                  stderr=completed.stderr or "", classification="startup-failed")
+        attempts.append(attempt)
+        exit_codes.append(f"{candidate['path']}: exit {completed.returncode}")
+    if execution_failures and exit_codes:
+        detail = "; ".join(execution_failures + exit_codes)
+        return {"available": False, "passed": False,
+                "severity": "blocking" if final_mode else "warning",
+                "reason": "cli-not-runnable", "path": None, "candidate": None, "attempts": attempts,
+                "recommended_action": "repair the Tauri CLI installation in the isolated copy and re-run",
+                "evidence": f"tauri CLI could not be executed or exited without a config-schema error: {detail}"}
+    if execution_failures:
+        detail = "; ".join(execution_failures)
+        if all("node executable not found" in failure for failure in execution_failures):
+            return {"available": False, "passed": False,
+                    "severity": "blocking" if final_mode else "warning",
+                    "reason": "node-not-found", "path": None, "candidate": None, "attempts": attempts,
+                    "recommended_action": "install Node.js in the isolated copy (npm ci) and re-run",
+                    "evidence": f"tauri.js CLI could not run because the node executable was not found: {detail}"}
+        return {"available": False, "passed": False,
+                "severity": "blocking" if final_mode else "warning",
+                "reason": "cli-not-executable", "path": None, "candidate": None, "attempts": attempts,
+                "recommended_action": "repair the Tauri CLI installation in the isolated copy and re-run",
+                "evidence": f"tauri CLI could not be executed (not a config-schema error): {detail}"}
+    detail = "; ".join(exit_codes)
+    return {"available": True, "passed": False,
+            "severity": "warning" if not final_mode else "blocking",
+            "exit_code": None, "reason": "startup-failed", "path": None, "candidate": None,
+            "attempts": attempts,
+            "recommended_action": "inspect the Tauri CLI startup failure in the isolated copy",
+            "evidence": f"tauri CLI exited without a config-schema error; environment check only: {detail}"}
+def check_tauri_config(source: Path, copy: Path, final_mode: bool = False,
+                       evidence: Path | None = None) -> list[dict]:
     records = []
 
     def add(check_id, passed, evidence, action="none", severity=None):
@@ -621,9 +802,13 @@ def check_tauri_config(source: Path, copy: Path, final_mode: bool = False) -> li
         f"copy mode: {(copy_mode or {}).get('type') if isinstance(copy_mode, dict) else None}; problems: {mode_problems or 'none'}",
         "set webviewInstallMode under bundle.windows in the isolated copy")
 
-    startup = _run_tauri_config_startup(copy, final_mode)
-    add("TAURI-CLI-CONFIG-STARTUP", bool(startup.get("passed")), startup.get("evidence", ""),
-        "fix tauri.conf.json until the Tauri CLI parses it", severity=startup.get("severity"))
+    startup = _run_tauri_config_startup(copy, final_mode, evidence)
+    detail = startup.get("evidence", "")
+    if startup.get("reason"):
+        detail = f"{startup['reason']}: {detail}"
+    add("TAURI-CLI-CONFIG-STARTUP", bool(startup.get("passed")), detail,
+        startup.get("recommended_action") or "fix tauri.conf.json until the Tauri CLI parses it",
+        severity=startup.get("severity"))
     return records
 
 
@@ -747,7 +932,8 @@ def main() -> int:
         ("rust", check_rust(args.source, args.copy, workflow_raw, engine_raw, args.final)),
         ("workflow", check_workflow(args.source, args.workflow)),
         ("security", check_security(args.source, args.copy, workflow_raw)),
-        ("tauri_config", check_tauri_config(args.source, args.copy, final_mode=args.final)),
+        ("tauri_config", check_tauri_config(args.source, args.copy, final_mode=args.final,
+                                            evidence=args.evidence)),
         ("packaging", check_packaging(args.source, workflow_raw, engine_raw)),
         ("artifacts", check_artifacts(workflow_raw, engine_raw)),
     ]

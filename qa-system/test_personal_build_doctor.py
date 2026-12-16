@@ -9,15 +9,19 @@ reported as ``not_verified`` rather than silently passed.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 DOCTOR = HERE / "personal_build_doctor.py"
 RULES = json.loads((HERE / "personal_build_doctor_rules.json").read_text(encoding="utf-8"))
+sys.path.insert(0, str(HERE))
+import personal_build_doctor as doctor  # noqa: E402
 
 PRODUCTION_CONFIG = {
     "productName": "WP Store Manager",
@@ -439,6 +443,395 @@ def test_tauri_cli_config_startup_accepts_valid_config():
         return True
 
 
+def _tauri_stub_run(calls: list, *, fail_first: bool = False, returncode: int = 0,
+                    stdout: str = "config parsed\n", stderr: str = ""):
+    """Record commands and optionally fail the first one with WinError 193."""
+    def fake_run(command, **kwargs):
+        calls.append(list(command))
+        if fail_first and len(calls) == 1:
+            raise OSError(193, "%1 is not a valid Win32 application")
+        return subprocess.CompletedProcess(command, returncode, stdout, stderr)
+    return fake_run
+
+
+def test_tauri_cli_windows_prefers_platform_executable():
+    """The extensionless npm shim is a POSIX shell script, not a PE image."""
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-win-exe-") as tmp:
+        copy = Path(tmp)
+        bin_dir = copy / "node_modules" / ".bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "tauri").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        (bin_dir / "tauri.cmd").write_text("@echo off\r\n", encoding="utf-8")
+        executable = bin_dir / "tauri.exe"
+        executable.write_text("stub", encoding="utf-8")
+        calls = []
+        with mock.patch.object(doctor, "windows_host", lambda: True), \
+             mock.patch.object(doctor.subprocess, "run", _tauri_stub_run(calls)):
+            result = doctor._run_tauri_config_startup(copy, final_mode=True)
+        assert result["passed"] is True, result
+        assert calls and calls[0][0] == str(executable), calls
+        return True
+
+
+def test_tauri_cli_windows_prefers_platform_binary_over_cmd_shim():
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-win-platform-") as tmp:
+        copy = Path(tmp)
+        bin_dir = copy / "node_modules" / ".bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "tauri.cmd").write_text("@echo off\r\n", encoding="utf-8")
+        platform_binary = copy / "node_modules" / "@tauri-apps" / "cli-win32-x64-msvc" / "tauri.exe"
+        platform_binary.parent.mkdir(parents=True)
+        platform_binary.write_text("stub", encoding="utf-8")
+        calls = []
+        with mock.patch.object(doctor, "windows_host", lambda: True), \
+             mock.patch.object(doctor.subprocess, "run", _tauri_stub_run(calls)):
+            result = doctor._run_tauri_config_startup(copy, final_mode=True)
+        assert result["passed"] is True, result
+        assert calls and calls[0][0] == str(platform_binary), calls
+        return True
+
+
+def test_tauri_cli_windows_ignores_posix_extensionless_shim():
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-win-shim-") as tmp:
+        copy = Path(tmp)
+        bin_dir = copy / "node_modules" / ".bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "tauri").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        with mock.patch.object(doctor, "windows_host", lambda: True):
+            result = doctor._run_tauri_config_startup(copy, final_mode=True)
+        assert result["passed"] is False
+        assert result["severity"] == "blocking"
+        assert result["reason"] == "cli-not-installed"
+        return True
+
+
+def test_tauri_cli_windows_cmd_shim_runs_through_cmd_exe():
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-win-cmd-") as tmp:
+        copy = Path(tmp)
+        bin_dir = copy / "node_modules" / ".bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "tauri").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        (bin_dir / "tauri.cmd").write_text("@echo off\r\n", encoding="utf-8")
+        calls = []
+        with mock.patch.object(doctor, "windows_host", lambda: True), \
+             mock.patch.object(doctor.subprocess, "run", _tauri_stub_run(calls)):
+            result = doctor._run_tauri_config_startup(copy, final_mode=True)
+        assert result["passed"] is True, result
+        command = calls[0]
+        assert command[0] == os.environ.get("COMSPEC", "cmd.exe"), command
+        assert not command[0].endswith("tauri"), command
+        assert command[1:4] == ["/d", "/s", "/c"], command
+        assert "tauri.cmd" in command[4] and command[4].endswith("info"), command
+        return True
+
+
+def test_tauri_cli_windows_falls_back_after_winerror_193():
+    """WinError 193 on the first candidate must not hide a runnable CLI."""
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-win-fallback-") as tmp:
+        copy = Path(tmp)
+        bin_dir = copy / "node_modules" / ".bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "tauri.exe").write_text("stub", encoding="utf-8")
+        (bin_dir / "tauri.cmd").write_text("@echo off\r\n", encoding="utf-8")
+        calls = []
+        with mock.patch.object(doctor, "windows_host", lambda: True), \
+             mock.patch.object(doctor.subprocess, "run", _tauri_stub_run(calls, fail_first=True)):
+            result = doctor._run_tauri_config_startup(copy, final_mode=True)
+        assert result["passed"] is True, result
+        assert len(calls) == 2, calls
+        assert calls[1][0].lower().endswith("cmd.exe"), calls
+        return True
+
+
+def test_tauri_cli_windows_cmd_shim_schema_error_is_fatal():
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-win-schema-") as tmp:
+        copy = Path(tmp)
+        bin_dir = copy / "node_modules" / ".bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "tauri.cmd").write_text("@echo off\r\n", encoding="utf-8")
+        calls = []
+        stderr = 'Error "tauri.conf.json" error on "app": Additional properties are not allowed'
+        with mock.patch.object(doctor, "windows_host", lambda: True), \
+             mock.patch.object(doctor.subprocess, "run",
+                               _tauri_stub_run(calls, returncode=1, stderr=stderr)):
+            result = doctor._run_tauri_config_startup(copy, final_mode=True)
+        assert result["passed"] is False
+        assert result["severity"] == "blocking"
+        assert result["reason"] == "config-schema-error"
+        assert "Additional properties" in result["evidence"]
+        return True
+
+
+def test_tauri_cli_winerror_193_is_not_reported_as_config_error():
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-win-193-") as tmp:
+        copy = Path(tmp)
+        bin_dir = copy / "node_modules" / ".bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "tauri.exe").write_text("stub", encoding="utf-8")
+        calls = []
+        with mock.patch.object(doctor, "windows_host", lambda: True), \
+             mock.patch.object(doctor.subprocess, "run", _tauri_stub_run(calls, fail_first=True)):
+            result = doctor._run_tauri_config_startup(copy, final_mode=True)
+        assert result["passed"] is False
+        assert result["severity"] == "blocking"
+        assert result["reason"] == "cli-not-executable"
+        assert "193" in result["evidence"] and "not a valid Win32 application" in result["evidence"], result
+        assert "Additional properties" not in result["evidence"], result
+        return True
+
+
+def test_tauri_cli_windows_cmd_shim_schema_error_reaches_report():
+    """Full doctor run: a Windows cmd shim reporting a schema error blocks."""
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-win-report-") as tmp:
+        root = Path(tmp)
+        source, copy, workflow = make_project(root, lockfile=True)
+        bin_dir = copy / "node_modules" / ".bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "tauri").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        (bin_dir / "tauri.cmd").write_text("@echo off\r\n", encoding="utf-8")
+        evidence = root / "evidence"
+        argv = [str(DOCTOR), "--source", str(source), "--copy", str(copy),
+                "--workflow", str(workflow), "--evidence", str(evidence), "--final"]
+        real_run = subprocess.run
+
+        def fake_run(command, **kwargs):
+            if str(command[0]).lower().endswith("cmd.exe"):
+                return subprocess.CompletedProcess(
+                    command, 1, "",
+                    'Error "tauri.conf.json" error on "app": Additional properties are not allowed')
+            return real_run(command, **kwargs)
+
+        with mock.patch.object(doctor, "windows_host", lambda: True), \
+             mock.patch.object(doctor.subprocess, "run", fake_run), \
+             mock.patch.object(sys, "argv", argv):
+            exit_code = doctor.main()
+        report = json.loads((evidence / "doctor-final.json").read_text(encoding="utf-8"))
+        record = checks_by_id(report)["TAURI-CLI-CONFIG-STARTUP"]
+        assert exit_code != 0
+        assert record["passed"] is False
+        assert record["severity"] == "blocking"
+        assert "Additional properties" in record["evidence"], record
+        return True
+
+
+def _windows_cli_tree(copy: Path, *, exe: bool = True, cmd: bool = True,
+                     js: bool = False, shim: bool = False) -> None:
+    bin_dir = copy / "node_modules" / ".bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    if shim:
+        (bin_dir / "tauri").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    if exe:
+        (bin_dir / "tauri.exe").write_text("stub", encoding="utf-8")
+    if cmd:
+        (bin_dir / "tauri.cmd").write_text("@echo off\r\n", encoding="utf-8")
+    if js:
+        script = copy / "node_modules" / "@tauri-apps" / "cli" / "tauri.js"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text("console.log('config parsed');\n", encoding="utf-8")
+
+
+def test_tauri_cli_js_uses_node_not_python():
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-node-") as tmp:
+        copy = Path(tmp)
+        _windows_cli_tree(copy, exe=False, cmd=False, js=True)
+        node = shutil.which("node")
+        if not node:
+            return True
+        calls = []
+        with mock.patch.object(doctor, "windows_host", lambda: False), \
+             mock.patch.object(doctor, "node_executable", lambda: node), \
+             mock.patch.object(doctor.subprocess, "run", _tauri_stub_run(calls)):
+            result = doctor._run_tauri_config_startup(copy, final_mode=True)
+        assert result["passed"] is True, result
+        assert calls and calls[0][0] == node, calls
+        assert calls[0][1] == str(copy / "node_modules" / "@tauri-apps" / "cli" / "tauri.js"), calls
+        assert sys.executable not in calls[0], calls
+        return True
+
+
+def test_tauri_cli_js_without_node_is_not_reported_as_schema_error():
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-node-missing-") as tmp:
+        copy = Path(tmp)
+        _windows_cli_tree(copy, exe=False, cmd=False, js=True)
+        calls = []
+        with mock.patch.object(doctor, "windows_host", lambda: False), \
+             mock.patch.object(doctor, "node_executable", lambda: None), \
+             mock.patch.object(doctor.subprocess, "run", _tauri_stub_run(calls)):
+            result = doctor._run_tauri_config_startup(copy, final_mode=True)
+        assert result["passed"] is False
+        assert result["reason"] == "node-not-found", result
+        assert not calls
+        assert result["attempts"][0]["classification"] == "node-not-found"
+        return True
+
+
+def test_tauri_cli_real_node_execution():
+    node = shutil.which("node")
+    if not node:
+        return True
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-node-real-") as tmp:
+        copy = Path(tmp)
+        _windows_cli_tree(copy, js=True)
+        with mock.patch.object(doctor, "windows_host", lambda: False), \
+             mock.patch.object(doctor, "node_executable", lambda: node):
+            result = doctor._run_tauri_config_startup(copy, final_mode=True)
+        assert result["passed"] is True, result
+        assert result["candidate"]["kind"] == "js"
+        return True
+
+
+def test_tauri_cli_startup_failure_is_not_a_schema_error():
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-startup-") as tmp:
+        copy = Path(tmp)
+        _windows_cli_tree(copy, exe=True, cmd=False)
+        calls = []
+        with mock.patch.object(doctor, "windows_host", lambda: True), \
+             mock.patch.object(doctor.subprocess, "run",
+                               _tauri_stub_run(calls, returncode=1, stderr="cannot find cargo\n")):
+            result = doctor._run_tauri_config_startup(copy, final_mode=True)
+        assert result["passed"] is False
+        assert result["reason"] == "startup-failed", result
+        assert "Additional properties" not in result["evidence"]
+        return True
+
+
+def test_tauri_cli_uses_isolated_copy_cwd():
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-cwd-") as tmp:
+        copy = Path(tmp)
+        _windows_cli_tree(copy, exe=True, cmd=False)
+        captured = {}
+
+        def fake_run(command, **kwargs):
+            captured.update(kwargs)
+            return subprocess.CompletedProcess(command, 0, "config parsed\n", "")
+
+        with mock.patch.object(doctor, "windows_host", lambda: True), \
+             mock.patch.object(doctor.subprocess, "run", fake_run):
+            result = doctor._run_tauri_config_startup(copy, final_mode=True)
+        assert result["passed"] is True, result
+        assert captured.get("cwd") == str(copy), captured
+        return True
+
+
+def test_tauri_cli_records_selected_candidate_and_attempts():
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-attempts-") as tmp:
+        root = Path(tmp)
+        copy = root / "copy"
+        _windows_cli_tree(copy, exe=True, cmd=True)
+        evidence = root / "evidence"
+        evidence.mkdir()
+        calls = []
+        with mock.patch.object(doctor, "windows_host", lambda: True), \
+             mock.patch.object(doctor.subprocess, "run", _tauri_stub_run(calls)):
+            result = doctor._run_tauri_config_startup(copy, final_mode=True, evidence=evidence)
+        assert result["passed"] is True, result
+        assert result["candidate"]["kind"] == "exe", result["candidate"]
+        assert result["path"] == str(copy / "node_modules" / ".bin" / "tauri.exe"), result["path"]
+        attempt = result["attempts"][0]
+        assert attempt["classification"] == "startup-success", attempt
+        assert attempt["command"] == [str(copy / "node_modules" / ".bin" / "tauri.exe"), "info"], attempt
+        assert Path(attempt["stdout_log"]).is_file(), attempt
+        assert Path(attempt["stderr_log"]).is_file(), attempt
+        return True
+
+
+def test_tauri_cli_windows_end_to_end_pass():
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-win-pass-") as tmp:
+        root = Path(tmp)
+        source, copy, workflow = make_project(root, lockfile=True)
+        config_path = copy / "src-tauri" / "tauri.conf.json"
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config["bundle"]["windows"]["webviewInstallMode"] = {"type": "offlineInstaller", "silent": True}
+        config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        bin_dir = copy / "node_modules" / ".bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "tauri").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        (bin_dir / "tauri.cmd").write_text("@echo off\r\n", encoding="utf-8")
+        evidence = root / "evidence"
+        argv = [str(DOCTOR), "--source", str(source), "--copy", str(copy),
+                "--workflow", str(workflow), "--evidence", str(evidence)]
+        real_run = subprocess.run
+
+        def fake_run(command, **kwargs):
+            if str(command[0]).lower().endswith("cmd.exe"):
+                return subprocess.CompletedProcess(command, 0, "config parsed\n", "")
+            return real_run(command, **kwargs)
+
+        with mock.patch.object(doctor, "windows_host", lambda: True), \
+             mock.patch.object(doctor.subprocess, "run", fake_run), \
+             mock.patch.object(sys, "argv", argv):
+            exit_code = doctor.main()
+        report = json.loads((evidence / "doctor-report.json").read_text(encoding="utf-8"))
+        record = checks_by_id(report)["TAURI-CLI-CONFIG-STARTUP"]
+        assert exit_code == 0, report["failed"]
+        assert record["passed"] is True, record
+        assert "startup-success" in record["evidence"], record
+        assert "tauri.cmd" in record["evidence"], record
+        return True
+
+
+def test_tauri_cli_schema_error_stops_fallback():
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-schema-stop-") as tmp:
+        copy = Path(tmp)
+        _windows_cli_tree(copy, exe=True, cmd=True)
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append(list(command))
+            return subprocess.CompletedProcess(
+                command, 1, "",
+                'Error "tauri.conf.json" error on "app": Additional properties are not allowed')
+
+        with mock.patch.object(doctor, "windows_host", lambda: True), \
+             mock.patch.object(doctor.subprocess, "run", fake_run):
+            result = doctor._run_tauri_config_startup(copy, final_mode=True)
+        assert result["passed"] is False
+        assert result["reason"] == "config-schema-error", result
+        assert len(calls) == 1, calls
+        return True
+
+
+def test_tauri_cli_all_candidates_fail_blocks():
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-all-fail-") as tmp:
+        copy = Path(tmp)
+        _windows_cli_tree(copy, exe=True, cmd=True)
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append(list(command))
+            raise OSError(193, "%1 is not a valid Win32 application")
+
+        with mock.patch.object(doctor, "windows_host", lambda: True), \
+             mock.patch.object(doctor.subprocess, "run", fake_run):
+            result = doctor._run_tauri_config_startup(copy, final_mode=True)
+        assert result["passed"] is False
+        assert result["reason"] == "cli-not-executable", result
+        assert len(result["attempts"]) == 2, result["attempts"]
+        assert all(a["classification"] == "cli-not-executable" for a in result["attempts"])
+        assert "193" in result["evidence"], result["evidence"]
+        return True
+
+
+def test_tauri_cli_windows_prefers_matching_architecture():
+    with tempfile.TemporaryDirectory(prefix="doctor-cli-arch-") as tmp:
+        copy = Path(tmp)
+        _windows_cli_tree(copy, exe=False, cmd=True)
+        x64 = copy / "node_modules" / "@tauri-apps" / "cli-win32-x64-msvc" / "tauri.exe"
+        arm64 = copy / "node_modules" / "@tauri-apps" / "cli-win32-arm64-msvc" / "tauri.exe"
+        x64.parent.mkdir(parents=True)
+        arm64.parent.mkdir(parents=True)
+        x64.write_text("stub", encoding="utf-8")
+        arm64.write_text("stub", encoding="utf-8")
+        calls = []
+        with mock.patch.object(doctor, "windows_host", lambda: True), \
+             mock.patch.object(doctor, "host_arch", lambda: "arm64"), \
+             mock.patch.object(doctor.subprocess, "run", _tauri_stub_run(calls)):
+            result = doctor._run_tauri_config_startup(copy, final_mode=True)
+        assert result["passed"] is True, result
+        assert calls and calls[0][0] == str(arm64), calls
+        return True
+
+
 def test_cargo_integration_is_not_faked():
     """Cargo is unavailable here; the doctor must report not_verified, never PASS."""
     with tempfile.TemporaryDirectory(prefix="doctor-cargo-int-") as tmp:
@@ -482,6 +875,24 @@ def main() -> int:
         ("tauri_config_wrong_webview_path", test_tauri_config_rejects_wrong_webview_path),
         ("tauri_cli_config_rejects_schema_error", test_tauri_cli_config_startup_rejects_schema_error),
         ("tauri_cli_config_accepts_valid_config", test_tauri_cli_config_startup_accepts_valid_config),
+        ("tauri_cli_windows_prefers_platform_executable", test_tauri_cli_windows_prefers_platform_executable),
+        ("tauri_cli_windows_platform_binary", test_tauri_cli_windows_prefers_platform_binary_over_cmd_shim),
+        ("tauri_cli_windows_ignores_posix_shim", test_tauri_cli_windows_ignores_posix_extensionless_shim),
+        ("tauri_cli_windows_cmd_shim", test_tauri_cli_windows_cmd_shim_runs_through_cmd_exe),
+        ("tauri_cli_windows_fallback_193", test_tauri_cli_windows_falls_back_after_winerror_193),
+        ("tauri_cli_windows_cmd_schema_error", test_tauri_cli_windows_cmd_shim_schema_error_is_fatal),
+        ("tauri_cli_winerror_193_not_config_error", test_tauri_cli_winerror_193_is_not_reported_as_config_error),
+        ("tauri_cli_windows_report_integration", test_tauri_cli_windows_cmd_shim_schema_error_reaches_report),
+        ("tauri_cli_js_uses_node", test_tauri_cli_js_uses_node_not_python),
+        ("tauri_cli_js_node_missing", test_tauri_cli_js_without_node_is_not_reported_as_schema_error),
+        ("tauri_cli_real_node_execution", test_tauri_cli_real_node_execution),
+        ("tauri_cli_startup_not_schema", test_tauri_cli_startup_failure_is_not_a_schema_error),
+        ("tauri_cli_copy_cwd", test_tauri_cli_uses_isolated_copy_cwd),
+        ("tauri_cli_candidate_evidence", test_tauri_cli_records_selected_candidate_and_attempts),
+        ("tauri_cli_windows_pass", test_tauri_cli_windows_end_to_end_pass),
+        ("tauri_cli_schema_stops_fallback", test_tauri_cli_schema_error_stops_fallback),
+        ("tauri_cli_all_candidates_fail", test_tauri_cli_all_candidates_fail_blocks),
+        ("tauri_cli_arch_order", test_tauri_cli_windows_prefers_matching_architecture),
     ]
     results = []
     for name, function in tests:
