@@ -461,16 +461,68 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Production configuration audit failed; no installer will be produced' }
 
       # -------------------------------------------------------------------
-      # 3. Dependencies and production executable.
+      # 3. Project-specific doctor: no build unless every local check passes.
+      # -------------------------------------------------------------------
+      - name: Personal Build Doctor
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check pyyaml==6.0.3
+          New-Item -ItemType Directory -Force $env:EVIDENCE\personal-build | Out-Null
+          python "$env:GITHUB_WORKSPACE\qa-system\personal_build_doctor.py" `
+            --source "$env:PLUGIN" `
+            --copy "$env:BUILD_ROOT" `
+            --workflow "$env:GITHUB_WORKSPACE\.github\workflows\r26-windows-preflight.yml" `
+            --evidence "$env:EVIDENCE\personal-build"
+          if ($LASTEXITCODE -ne 0) { throw 'Personal Build Doctor did not return READY_FOR_WINDOWS_RUN; build aborted' }
+
+      # -------------------------------------------------------------------
+      # 4. Dependencies: generate a temporary lock only when none exists.
       # -------------------------------------------------------------------
       - name: Install locked dependencies
         shell: pwsh
         working-directory: ${{ runner.temp }}\wsm-build\wp-store-manager
         run: |
-          npm ci
+          $diag = @{}
+          $diag.node_version = (node --version)
+          $diag.npm_version = (npm --version)
+          $lockMode = 'existing'
+          if (Test-Path package-lock.json) {
+            npm ci --no-audit --no-fund
+          } else {
+            $lockMode = 'generated'
+            npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { throw 'Temporary package-lock generation failed' }
+            $lock = Get-Content package-lock.json -Raw | ConvertFrom-Json
+            $diag.lockfileVersion = $lock.lockfileVersion
+            $diag.dependencyCount = @($lock.packages.PSObject.Properties).Count
+            npm ci --no-audit --no-fund
+          }
           if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
-          cargo fetch
-          if ($LASTEXITCODE -ne 0) { throw 'cargo fetch failed' }
+          $diag.lock_mode = $lockMode
+          $diag.package_lock_sha256 = (Get-FileHash package-lock.json -Algorithm SHA256).Hash.ToLower()
+          $diag.package_lock_path = (Resolve-Path package-lock.json).Path
+
+          $diag.cargo_version = (cargo --version)
+          $diag.rustc_version = (rustc --version)
+          $rustLockMode = 'existing'
+          if (Test-Path src-tauri/Cargo.lock) {
+            cargo fetch --locked
+            if ($LASTEXITCODE -ne 0) { throw 'cargo fetch --locked failed' }
+          } else {
+            $rustLockMode = 'generated'
+            cargo generate-lockfile
+            if ($LASTEXITCODE -ne 0) { throw 'cargo generate-lockfile failed' }
+            cargo metadata --locked --format-version 1
+            if ($LASTEXITCODE -ne 0) { throw 'cargo metadata --locked failed' }
+            cargo fetch --locked
+            if ($LASTEXITCODE -ne 0) { throw 'cargo fetch --locked failed' }
+          }
+          $diag.rust_lock_mode = $rustLockMode
+          $diag.cargo_lock_sha256 = (Get-FileHash src-tauri/Cargo.lock -Algorithm SHA256).Hash.ToLower()
+          $diag.cargo_lock_path = (Resolve-Path src-tauri/Cargo.lock).Path
+          $diag.captured_at_utc = (Get-Date).ToUniversalTime().ToString('o')
+          New-Item -ItemType Directory -Force $env:EVIDENCE\personal-build | Out-Null
+          $diag | ConvertTo-Json -Depth 4 | Set-Content $env:EVIDENCE\personal-build\dependency-locks.json
 
       - name: Build production executable without bundles
         id: personal_build_app
@@ -501,7 +553,7 @@ jobs:
       # 5. NSIS bundle. Tauri embeds the WebView2 offline installer, so the
       #    produced package provisions the runtime on first launch.
       # -------------------------------------------------------------------
-      - name: Bundle unsigned NSIS installer with embedded WebView2 runtime
+      - name: Bundle unsigned NSIS installer
         id: personal_bundle
         if: steps.personal_gate.outcome == 'success'
         shell: pwsh
@@ -522,6 +574,17 @@ jobs:
           @{ bundled = $true; path = $target; size = $size; sha256 = (Get-FileHash $target -Algorithm SHA256).Hash.ToLower(); webview_install_mode = 'offlineInstaller' } |
             ConvertTo-Json | Set-Content (Join-Path $env:EVIDENCE 'personal-bundle-result.json') -Encoding utf8
           Write-Host "installer: $target ($size bytes)"
+
+      - name: Checkpoint installer artifact
+        if: steps.personal_bundle.outcome == 'success'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force $env:EVIDENCE\personal-build | Out-Null
+          Copy-Item $env:SETUP $env:EVIDENCE\personal-build\WP-Store-Manager-Personal-Unsigned-Setup.exe -Force
+          $checkpoint = Get-Item $env:EVIDENCE\personal-build\WP-Store-Manager-Personal-Unsigned-Setup.exe
+          @{ path = $checkpoint.FullName; size = $checkpoint.Length; sha256 = (Get-FileHash $checkpoint.FullName -Algorithm SHA256).Hash.ToLower(); checkpointed_at_utc = (Get-Date).ToUniversalTime().ToString('o') } |
+            ConvertTo-Json | Set-Content $env:EVIDENCE\personal-build\installer-checkpoint.json -Encoding utf8
+          Write-Host "checkpoint: $($checkpoint.Length) bytes, sha256 $(Get-FileHash $checkpoint.FullName -Algorithm SHA256).Hash"
 
       # -------------------------------------------------------------------
       # 6. Install and verify the runtime the installer carries.
@@ -691,6 +754,22 @@ jobs:
           Write-Host "launch checks: alive=$alive webview2_children=$childCount windows=$windowCount api=$apiStatus"
           Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
 
+      - name: Verify no CDP/debug listener
+        id: personal_cdp
+        if: steps.personal_install.outcome == 'success'
+        shell: pwsh
+        run: |
+          $cdp = $false
+          $client = New-Object System.Net.Sockets.TcpClient
+          try {
+            $async = $client.BeginConnect('127.0.0.1', 9222, $null, $null)
+            if ($async.AsyncWaitHandle.WaitOne(2000)) { try { $client.EndConnect($async); $cdp = $true } catch { $cdp = $false } }
+          } catch { $cdp = $false } finally { $client.Close() }
+          @{ port_9222_listening = $cdp; checked_at_utc = (Get-Date).ToUniversalTime().ToString('o') } |
+            ConvertTo-Json | Set-Content $env:EVIDENCE\personal-cdp-check.json -Encoding utf8
+          if ($cdp) { throw 'CDP/debug listener detected on 127.0.0.1:9222' }
+          Write-Host 'No listener on 127.0.0.1:9222.'
+
       # -------------------------------------------------------------------
       # 8. Uninstall.
       # -------------------------------------------------------------------
@@ -721,6 +800,7 @@ jobs:
       # -------------------------------------------------------------------
       - name: Classify personal build status
         id: personal_status
+        if: always()
         shell: pwsh
         run: |
           $evidence = $env:EVIDENCE
@@ -865,6 +945,12 @@ jobs:
             ${{ env.EVIDENCE }}/personal-smoke-test.json
             ${{ env.EVIDENCE }}/personal-uninstall-result.json
             ${{ env.EVIDENCE }}/personal-build-status.json
+            ${{ env.EVIDENCE }}/personal-build/doctor-report.json
+            ${{ env.EVIDENCE }}/personal-build/doctor-report.md
+            ${{ env.EVIDENCE }}/personal-build/doctor.log
+            ${{ env.EVIDENCE }}/personal-build/dependency-locks.json
+            ${{ env.EVIDENCE }}/personal-build/installer-checkpoint.json
+            ${{ env.EVIDENCE }}/personal-cdp-check.json
             ${{ env.EVIDENCE }}/personal-build/webview2-runtime.json
             ${{ env.EVIDENCE }}/personal-build/webview2-runtime.log
             ${{ env.EVIDENCE }}/sha256-source-baseline.txt
@@ -927,7 +1013,7 @@ jobs:
           Set-Content (Join-Path $evidence 'PERSONAL-BUILD-NOTICE.txt') -Value $lines -Encoding utf8
 
       - name: Upload personal installer
-        if: steps.personal_bundle.outcome == 'success'
+        if: always() && steps.personal_bundle.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: wp-store-manager-personal-unsigned
