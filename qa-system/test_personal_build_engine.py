@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 ENGINE = HERE / "personal_build_engine.py"
@@ -415,7 +416,7 @@ def test_smoke_failure_marks_unverified():
         engine.artifacts["install_dir"] = str(install_dir)
         engine.artifacts["process_id"] = "1234"
         record = run_state(engine, 'SMOKE_TEST')
-        assert record["status"] == engine_mod.UNVERIFIED
+        assert record["status"] == engine_mod.BLOCKED
         return True
 
 
@@ -480,8 +481,8 @@ def test_installer_retained_upgrades_blocked_to_unverified():
         engine.installer = {"path": str(tmp / "setup.exe"), "size": 1, "sha256": "0" * 64}
         engine.final_status = engine_mod.BLOCKED
         engine._finalize_artifacts()
-        assert engine.final_status == engine_mod.UNVERIFIED
-        assert "UNVERIFIED" in (engine.evidence / "PERSONAL-BUILD-NOTICE.txt").read_text()
+        assert engine.final_status == engine_mod.BLOCKED
+        assert "BLOCKED" in (engine.evidence / "PERSONAL-BUILD-NOTICE.txt").read_text()
         return True
 
 
@@ -501,18 +502,72 @@ def test_nsis_setup_selected_and_copied():
         return True
 
 
+def test_install_wrapper_outcomes():
+    # These are deterministic runner simulations, not a Windows integration test.
+    with tempfile.TemporaryDirectory(prefix="install-test-") as tmp:
+        root = Path(tmp)
+        for label, code, files, process_exit, expected in [
+            ("ok", 0, "both", 0, "INSTALL_SUCCESS"),
+            ("missing", 0, "none", 0, "INSTALLER_EXIT_ZERO_BUT_FILES_MISSING"),
+            ("no-uninstall", 0, "exe", 0, "INSTALL_SUCCESS"),
+            ("empty-exe", 0, "empty", 0, "INSTALLER_EXIT_ZERO_BUT_FILES_MISSING"),
+            ("elevation", None, "none", 0, "BLOCKED_INSTALL_ELEVATION"),
+            ("nonzero", 17, "none", 0, "INSTALLER_NONZERO_EXIT"),
+            ("wrapper", None, "none", 1, "WRAPPER_ERROR"),
+        ]:
+            install = root / ("install-" + label)
+            install.mkdir()
+            engine = make_engine(root / label)
+            engine.installer = {"path": str(engine.evidence / "setup.exe")}
+            class InstallRunner:
+                def __call__(self, command, cwd=None, timeout=900):
+                    self.command = command
+                    if files in ("both", "exe", "empty"):
+                        (install / "wsm-desktop.exe").write_bytes(b"" if files == "empty" else b"exe")
+                    if files in ("both", "empty"):
+                        (install / "uninstall.exe").write_bytes(b"uninstaller")
+                    data = {"process_id": 123, "start_time": "start", "end_time": "end",
+                            "has_exited": code is not None, "installer_exit_code": code,
+                            "error_code": 740 if label == "elevation" else None}
+                    return {"exit_code": process_exit, "stdout": "INSTALL_PROCESS_JSON=" + json.dumps(data), "stderr": ""}
+            runner = InstallRunner()
+            engine.runner = runner
+            with patch.object(engine_mod.tempfile, "mkdtemp", return_value=str(install)):
+                record = run_state(engine, 'INSTALL')
+            wrapper = json.loads((engine.evidence / "install-wrapper.json").read_text())
+            listing = json.loads((engine.evidence / "installed-files.json").read_text())
+            assert wrapper["status"] == expected
+            assert record["status"] == (engine_mod.PASS if label in ("ok", "no-uninstall") else engine_mod.BLOCKED)
+            assert (engine.evidence / "installer-exit-code.txt").read_text().strip() == (str(code) if code is not None else "UNKNOWN")
+            assert (engine.evidence / "INSTALL.stdout.log").exists()
+            assert (engine.evidence / "INSTALL.stderr.log").exists()
+            script = runner.command[-1]
+            assert script.index(".WaitForExit()") < script.index(".Refresh()") < script.index(".ExitCode")
+            assert f"-ArgumentList '/S','/D={install}' -Wait -PassThru" in script
+            assert 'RunAs' not in script
+            assert "<redacted" in record["command"][-1]
+            assert bool(listing["uninstaller"]) == (files in ("both", "empty"))
+        engine = make_engine(root / "space")
+        engine.installer = {"path": "setup.exe"}
+        space = root / "with space"
+        space.mkdir()
+        with patch.object(engine_mod.tempfile, "mkdtemp", return_value=str(space)):
+            record = run_state(engine, 'INSTALL')
+        assert record["detected_problem"] == "WRAPPER_ERROR"
+        assert (engine.evidence / "installer-exit-code.txt").read_text().strip() == "UNKNOWN"
+        return True
+
+
 def test_install_and_webview2_evidence():
     with tempfile.TemporaryDirectory(prefix="engine-webview2-") as tmp:
-        tmp = Path(tmp)
-        engine = make_engine(tmp, FakeRunner())
-        installer = engine.evidence / "setup.exe"
-        installer.write_bytes(b"setup")
-        engine.installer = {"path": str(installer), "size": 5, "sha256": "0" * 64}
-        run_state(engine, 'INSTALL')
-        assert status_of(engine, "INSTALL") == engine_mod.PASS
+        engine = make_engine(Path(tmp), FakeRunner())
+        install_dir = engine.evidence / "installed-app"
+        install_dir.mkdir()
+        engine.artifacts["install_dir"] = str(install_dir)
+        engine.installer = {"path": str(engine.evidence / "setup.exe")}
         report_dir = engine.evidence / "webview2"
         report_dir.mkdir()
-        (report_dir / "webview2-runtime.json").write_text(json.dumps({"path": r"C:\Program Files\Microsoft\EdgeWebView2\msedgewebview2.exe", "version": "131.0.3103.56"}) + "\n")
+        (report_dir / "webview2-runtime.json").write_text(json.dumps({"path": "runtime", "version": "131.0.3103.56"}) + "\n")
         run_state(engine, 'VERIFY_WEBVIEW2')
         assert status_of(engine, "VERIFY_WEBVIEW2") == engine_mod.PASS
         assert engine.records[-1]["evidence"]["version"] == "131.0.3103.56"
@@ -522,14 +577,23 @@ def test_install_and_webview2_evidence():
 def test_uninstall_removes_install_dir():
     with tempfile.TemporaryDirectory(prefix="engine-uninstall-") as tmp:
         tmp = Path(tmp)
-        engine = make_engine(tmp, FakeRunner())
+        engine = make_engine(tmp)
         install_dir = tmp / "installed"
         install_dir.mkdir()
         (install_dir / "uninstall.exe").write_bytes(b"x")
-        engine.artifacts["install_dir"] = str(install_dir)
-        run_state(engine, 'UNINSTALL')
-        assert status_of(engine, "UNINSTALL") == engine_mod.PASS
-        assert not install_dir.exists()
+        exe = install_dir / "wsm-desktop.exe"
+        exe.write_bytes(b"x")
+        engine.artifacts.update({"install_dir": str(install_dir), "process_id": "123"})
+        def fake(command, cwd=None, timeout=900):
+            assert ".WaitForExit()" in command[-1] and ".Refresh()" in command[-1]
+            return {"exit_code": 0, "stdout": "UNINSTALL_EXIT_CODE=0\n", "stderr": ""}
+        engine.runner = fake
+        record = run_state(engine, 'UNINSTALL')
+        assert record["status"] == engine_mod.BLOCKED and exe.exists()
+        exe.unlink()  # Simulates removal by the uninstaller, not by the engine.
+        record = run_state(engine, 'UNINSTALL')
+        assert record["status"] == engine_mod.PASS
+        assert install_dir.exists()
         return True
 
 
@@ -550,15 +614,14 @@ def test_package_artifacts_writes_notice_and_report():
 def test_launch_records_pid_when_alive():
     with tempfile.TemporaryDirectory(prefix="engine-launch-") as tmp:
         tmp = Path(tmp)
-        engine = make_engine(tmp, FakeRunner())
+        engine = make_engine(tmp, lambda command, cwd=None, timeout=900: {"exit_code": 0, "stdout": "1234\n", "stderr": ""})
         install_dir = tmp / "installed"
         install_dir.mkdir()
         (install_dir / "wsm-desktop.exe").write_bytes(b"x")
         engine.artifacts["install_dir"] = str(install_dir)
-        Path(str(install_dir) + "\\wsm-desktop.exe").write_bytes(b"x")
         run_state(engine, 'LAUNCH')
         assert status_of(engine, "LAUNCH") == engine_mod.PASS
-        assert engine.artifacts["process_id"] == ""
+        assert engine.artifacts["process_id"] == "1234"
         return True
 
 
@@ -664,6 +727,7 @@ def main() -> int:
         ("failure_path_emits_evidence", test_failure_path_still_emits_evidence),
         ("installer_retained_unverified", test_installer_retained_upgrades_blocked_to_unverified),
         ("nsis_setup_selected", test_nsis_setup_selected_and_copied),
+        ("install_wrapper_outcomes", test_install_wrapper_outcomes),
         ("install_and_webview2_evidence", test_install_and_webview2_evidence),
         ("uninstall_removes_install_dir", test_uninstall_removes_install_dir),
         ("package_artifacts_notice", test_package_artifacts_writes_notice_and_report),

@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -579,19 +580,87 @@ class Engine:
                              problem="NSIS setup.exe not produced", evidence={"bundle_dir": str(bundle_dir)})
 
     def state_install(self, attempt: int = 0) -> dict:
-        if not self.installer:
-            return self._blocked("INSTALL", problem="installer missing")
-        install_dir = self.evidence / "installed-app"
-        if install_dir.exists():
-            shutil.rmtree(install_dir)
-        install_dir.mkdir(parents=True)
-        command = ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                   f"Start-Process -FilePath '{self.installer['path']}' -ArgumentList '/S', '/D={install_dir}' -Wait -PassThru | Select-Object -ExpandProperty ExitCode"]
-        result = self._run_state("INSTALL", command)
-        if result.get("exit_code") == 0:
+        """Run NSIS without confusing the PowerShell exit with the NSIS exit."""
+        wrapper = {"status": "WRAPPER_ERROR", "installer_exit_code": None,
+                   "process_id": None, "start_time": None, "end_time": None,
+                   "has_exited": None, "install_path": None,
+                   "command": "<installer>", "arguments": ["/S", "/D=<install-path>"]}
+        files_report = {"files": [], "count": 0, "uninstaller": None,
+                        "registry_uninstall": None, "executable": None}
+        result = {"exit_code": None, "stdout": "", "stderr": ""}
+        safe_command = ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                        "<redacted install wrapper; /S /D=<install-path>>"]
+        install_dir = None
+        try:
+            if not self.installer:
+                raise RuntimeError("installer missing")
+            install_dir = Path(tempfile.mkdtemp(prefix="wsm-install-")).resolve()
+            wrapper["install_path"] = str(install_dir)
+            if not install_dir.is_absolute() or any(c.isspace() or c == '"' for c in str(install_dir)):
+                raise RuntimeError("temporary installation path contains whitespace or quotes")
+            installer = str(self.installer["path"]).replace("'", "''")
+            dest = str(install_dir).replace("'", "''")
+            script = (
+                "$ErrorActionPreference='Stop'; $r=[ordered]@{process_id=$null; start_time=$null; "
+                "end_time=$null; has_exited=$null; installer_exit_code=$null; error_code=$null}; "
+                "try { "
+                f"$process=Start-Process -FilePath '{installer}' -ArgumentList '/S','/D={dest}' -Wait -PassThru; "
+                "$r.process_id=$process.Id; $process.WaitForExit(); $process.Refresh(); "
+                "$r.has_exited=$process.HasExited; $r.start_time=$process.StartTime.ToUniversalTime().ToString('o'); "
+                "$r.end_time=$process.ExitTime.ToUniversalTime().ToString('o'); "
+                "$r.installer_exit_code=$process.ExitCode "
+                "} catch { $e=$_.Exception; while ($e) { if ($e -is [System.ComponentModel.Win32Exception]) "
+                "{ $r.error_code=$e.NativeErrorCode; break }; $e=$e.InnerException }; "
+                "[Console]::Error.WriteLine('INSTALL_WRAPPER_ERROR: process launch or inspection failed') }; "
+                "'INSTALL_PROCESS_JSON=' + (ConvertTo-Json -InputObject $r -Compress)"
+            )
+            command = ["powershell", "-NoProfile", "-NonInteractive", "-Command", script]
+            result = self._run_state("INSTALL", command)
+            payload = next((line[len("INSTALL_PROCESS_JSON="):] for line in
+                            (result.get("stdout") or "").splitlines()
+                            if line.startswith("INSTALL_PROCESS_JSON=")), None)
+            data = json.loads(payload) if payload else {}
+            for key in ("process_id", "start_time", "end_time", "has_exited", "installer_exit_code", "error_code"):
+                wrapper[key] = data.get(key)
+            code = wrapper["installer_exit_code"]
+            if wrapper.get("error_code") == 740:
+                wrapper["status"] = "BLOCKED_INSTALL_ELEVATION"
+            elif result.get("exit_code") != 0 or wrapper["has_exited"] is not True or type(code) is not int:
+                wrapper["status"] = "WRAPPER_ERROR"
+            elif code != 0:
+                wrapper["status"] = "INSTALLER_NONZERO_EXIT"
+            else:
+                wrapper["status"] = "INSTALLER_EXIT_ZERO_BUT_FILES_MISSING"
+            for path in sorted(install_dir.rglob("*")):
+                if path.is_file():
+                    rel = path.relative_to(install_dir).as_posix()
+                    size = path.stat().st_size
+                    files_report["files"].append({"path": rel, "size": size})
+                    if path.name.lower() == "uninstall.exe":
+                        files_report["uninstaller"] = rel
+            files_report["count"] = len(files_report["files"])
+            exe = install_dir / "wsm-desktop.exe"
+            if exe.is_file():
+                files_report["executable"] = {"path": str(exe), "size": exe.stat().st_size}
+            if (wrapper["status"] == "INSTALLER_EXIT_ZERO_BUT_FILES_MISSING" and
+                    install_dir.is_dir() and files_report["executable"] and
+                    files_report["executable"]["size"] > 0):
+                wrapper["status"] = "INSTALL_SUCCESS"
+        except Exception as exc:
+            wrapper["status"] = "WRAPPER_ERROR"
+            result["stderr"] = (result.get("stderr") or "") + f"INSTALL_WRAPPER_ERROR: {type(exc).__name__}\n"
+        finally:
+            (self.evidence / "install-wrapper.json").write_text(json.dumps(wrapper, indent=2) + "\n", encoding="utf-8")
+            (self.evidence / "installed-files.json").write_text(json.dumps(files_report, indent=2) + "\n", encoding="utf-8")
+            code = wrapper["installer_exit_code"]
+            (self.evidence / "installer-exit-code.txt").write_text((str(code) if type(code) is int else "UNKNOWN") + "\n", encoding="utf-8")
+        evidence = {"wrapper_status": wrapper["status"], "installer_exit_code": wrapper["installer_exit_code"],
+                    "install_path": wrapper["install_path"], "installed_files": files_report["count"]}
+        if wrapper["status"] == "INSTALL_SUCCESS":
             self.artifacts["install_dir"] = str(install_dir)
-            return self._ok("INSTALL", command=command, result=result, evidence={"dir": str(install_dir)})
-        return self._blocked("INSTALL", command=command, result=result, problem="installer exited non-zero")
+            return self._ok("INSTALL", command=safe_command, result=result, evidence=evidence)
+        return self._blocked("INSTALL", command=safe_command, result=result,
+                             problem=wrapper["status"], evidence=evidence)
 
     def state_verify_webview2(self, attempt: int = 0) -> dict:
         if not self.artifacts.get("install_dir"):
@@ -612,55 +681,77 @@ class Engine:
                              problem="WebView2 runtime not detected after install")
 
     def state_launch(self, attempt: int = 0) -> dict:
-        exe = self.artifacts.get("install_dir", "") + "\\wsm-desktop.exe"
-        if not Path(exe).is_file():
-            return self._blocked("LAUNCH", problem=f"installed executable missing: {exe}")
-        command = ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                   f"$p = Start-Process -FilePath '{exe}' -PassThru; Start-Sleep -Seconds 20; if ($p.HasExited) {{ exit 1 }}; $p.Id"]
+        exe = Path(self.artifacts.get("install_dir", "")) / "wsm-desktop.exe"
+        if not exe.is_file():
+            return self._blocked("LAUNCH", problem="installed executable missing")
+        escaped = str(exe).replace("'", "''")
+        script = ("$ErrorActionPreference='Stop'; "
+                  f"$p=Start-Process -FilePath '{escaped}' -PassThru; "
+                  "Start-Sleep -Seconds 20; $p.Refresh(); "
+                  "if ($p.HasExited -or $p.MainWindowHandle -eq [IntPtr]::Zero) { exit 1 }; "
+                  "$p.Id")
+        command = ["powershell", "-NoProfile", "-NonInteractive", "-Command", script]
         result = self._run_state("LAUNCH", command)
-        if result.get("exit_code") == 0:
-            self.artifacts["process_id"] = (result.get("stdout") or "").strip()
-            return self._ok("LAUNCH", command=command, result=result, evidence={"pid": self.artifacts["process_id"]})
-        return self._blocked("LAUNCH", command=command, result=result, problem="application exited immediately")
+        pid = (result.get("stdout") or "").strip()
+        if result.get("exit_code") == 0 and pid.isdigit() and int(pid) > 0:
+            self.artifacts["process_id"] = pid
+            return self._ok("LAUNCH", command=command, result=result, evidence={"pid": pid, "alive_seconds": 20})
+        return self._blocked("LAUNCH", command=command, result=result, problem="main window missing or exited before 20 seconds")
 
     def state_smoke_test(self, attempt: int = 0) -> dict:
-        pid = self.artifacts.get("process_id")
+        pid = self.artifacts.get("process_id", "")
+        if not str(pid).isdigit() or int(pid) <= 0:
+            return self._blocked("SMOKE_TEST", problem="launch PID unavailable")
         script = (
-            "$ErrorActionPreference = 'Continue'; "
-            f"$targetPid = {pid}; "
-            "$children = @(Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object { $_.ParentProcessId -eq $targetPid }); "
-            "$cdp = $false; $c = New-Object System.Net.Sockets.TcpClient; "
-            "try { $a = $c.BeginConnect('127.0.0.1', 9222, $null, $null); if ($a.AsyncWaitHandle.WaitOne(2000)) { try { $c.EndConnect($a); $cdp = $true } catch {} } } catch {} finally { $c.Close() }; "
-            "$api = 'unreachable'; try { Invoke-RestMethod -Uri 'https://rointansupplement.ir/wp-json/wsm/v1/' -TimeoutSec 20 | Out-Null; $api = 'reachable' } catch { if ($_.Exception.Response) { $api = 'reachable-http' } }; "
-            "[ordered]@{ child_count = $children.Count; child_path = $(if ($children.Count) { $children[0].ExecutablePath } else { $null }); port_9222_listening = $cdp; api_endpoint = $api } | ConvertTo-Json"
+            "$ErrorActionPreference='Stop'; "
+            f"$targetPid={pid}; "
+            "$app=Get-Process -Id $targetPid -ErrorAction Stop; "
+            "$children=@(Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | Where-Object { $_.ParentProcessId -eq $targetPid }); "
+            "$port=@([System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object { $_.Port -eq 9222 }).Count -gt 0; "
+            "$processes=@(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -eq $targetPid -or $_.ParentProcessId -eq $targetPid }); "
+            "$debug=@($processes | Where-Object { $_.CommandLine -match '(?i)--remote-debugging-(port|pipe|address)' }).Count -gt 0; "
+            "[ordered]@{child_count=$children.Count; child_path=$(if ($children.Count) {$children[0].ExecutablePath} else {$null}); "
+            "port_9222_listening=$port; remote_debugging=$debug; pos='MANUAL_REQUIRED'; attendance='MANUAL_REQUIRED'} | ConvertTo-Json -Compress"
         )
         command = ["powershell", "-NoProfile", "-NonInteractive", "-Command", script]
         result = self._run_state("SMOKE_TEST", command)
-        if result.get("exit_code") != 0:
-            return self._blocked("SMOKE_TEST", command=command, result=result, problem="smoke probe failed")
         try:
             data = json.loads((result.get("stdout") or "").strip())
-        except Exception:
+        except (ValueError, TypeError):
             data = {}
         (self.evidence / "personal-smoke-test.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        ok = data.get("child_count", 0) > 0 and not data.get("port_9222_listening") and data.get("api_endpoint", "").startswith("reachable")
-        status = PASS if ok else UNVERIFIED
-        return {"status": status, "command": command, "result": result,
-                "problem": None if ok else "smoke checks incomplete",
-                "evidence": data}
+        (self.evidence / "port-audit.json").write_text(json.dumps({"port_9222_listening": data.get("port_9222_listening"), "remote_debugging": data.get("remote_debugging")}, indent=2) + "\n", encoding="utf-8")
+        ok = (result.get("exit_code") == 0 and data.get("child_count", 0) > 0 and
+              data.get("port_9222_listening") is False and data.get("remote_debugging") is False)
+        if ok:
+            return self._ok("SMOKE_TEST", command=command, result=result, evidence=data)
+        return self._blocked("SMOKE_TEST", command=command, result=result, problem="WebView2 or security audit failed", evidence=data)
 
     def state_uninstall(self, attempt: int = 0) -> dict:
         install_dir = self.artifacts.get("install_dir")
         if not install_dir:
             return self._blocked("UNINSTALL", problem="no install directory")
-        command = ["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                   f"$u = Get-ChildItem '{install_dir}' -Recurse -Filter 'uninstall.exe' | Select-Object -First 1; if (-not $u) {{ exit 2 }}; Start-Process $u.FullName -ArgumentList '/S' -Wait"]
+        exe = Path(install_dir) / "wsm-desktop.exe"
+        candidates = sorted(Path(install_dir).rglob("uninstall.exe"))
+        if not candidates:
+            return self._blocked("UNINSTALL", problem="BLOCKED_UNINSTALL: uninstaller not found")
+        uninstaller = str(candidates[0]).replace("'", "''")
+        pid = str(self.artifacts.get("process_id", ""))
+        if not pid.isdigit() or int(pid) <= 0:
+            return self._blocked("UNINSTALL", problem="BLOCKED_UNINSTALL: missing app PID")
+        script = ("$ErrorActionPreference='Stop'; "
+                  f"Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue; "
+                  f"$p=Start-Process -FilePath '{uninstaller}' -ArgumentList '/S' -Wait -PassThru; "
+                  "$p.WaitForExit(); $p.Refresh(); Write-Output ('UNINSTALL_EXIT_CODE=' + $p.ExitCode)")
+        command = ["powershell", "-NoProfile", "-NonInteractive", "-Command", script]
         result = self._run_state("UNINSTALL", command)
-        if result.get("exit_code") == 0:
-            shutil.rmtree(install_dir, ignore_errors=True)
-            return self._ok("UNINSTALL", command=command, result=result,
-                            evidence={"removed": str(install_dir)})
-        return self._blocked("UNINSTALL", command=command, result=result, problem="uninstall failed")
+        match = re.search(r"^UNINSTALL_EXIT_CODE=(-?\d+)$", result.get("stdout") or "", re.MULTILINE)
+        code = int(match.group(1)) if match else None
+        data = {"uninstaller": str(candidates[0]), "uninstaller_exit_code": code, "executable": str(exe), "executable_removed": not exe.exists()}
+        (self.evidence / "uninstall-report.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        if result.get("exit_code") == 0 and code == 0 and not exe.exists():
+            return self._ok("UNINSTALL", command=command, result=result, evidence=data)
+        return self._blocked("UNINSTALL", command=command, result=result, problem="BLOCKED_UNINSTALL", evidence=data)
 
     def state_verify_source(self, attempt: int = 0) -> dict:
         before = self.artifacts.get("source_hash_before")
@@ -673,8 +764,10 @@ class Engine:
     def _finalize_artifacts(self) -> Path:
         installer = self.installer or {}
         status = self.final_status
-        if installer and status == BLOCKED:
-            status = UNVERIFIED
+        required = {"DOCTOR_FINAL", "TAURI_BUILD", "STATIC_GATE", "NSIS_BUNDLE", "INSTALL", "VERIFY_WEBVIEW2", "LAUNCH", "SMOKE_TEST", "UNINSTALL", "VERIFY_SOURCE"}
+        passed = {r["state"] for r in self.records if r["status"] == PASS}
+        if status == PASS and required <= passed:
+            status = "PERSONAL_INSTALLER_READY_FOR_MANUAL_CLUB_TEST"
         self.final_status = status
         notice = self._write_notice(status)
         report = {
@@ -702,7 +795,9 @@ class Engine:
             f"- SHA256: {installer.get('sha256', 'n/a')}",
             f"- Size (bytes): {installer.get('size', 'n/a')}",
             "- WebView2: provisioned by the embedded offline installer when missing.",
-            "- Debug tooling: none; CDP and 127.0.0.1:9222 disabled.",
+            f"- Main launch: {next((r['status'] for r in self.records if r['state'] == 'LAUNCH'), 'NOT_TESTED')}",
+            "- POS: MANUAL_REQUIRED; Attendance: MANUAL_REQUIRED.",
+            f"- CDP/9222 audit: {next((r['status'] for r in self.records if r['state'] == 'SMOKE_TEST'), 'NOT_TESTED')}",
             "- QA fixtures, mock APIs and visual-parity tooling are not included.",
             "- Visual parity: not re-measured here; last recorded R26 result 3/4.",
             "- Official release: BLOCKED.",
@@ -818,13 +913,11 @@ class Engine:
             retryable = name in {"RESOLVE_NODE_LOCK", "RESOLVE_CARGO_LOCK"}
             record = self._execute(name, fn, retryable=retryable)
             self.artifacts.setdefault("source_hash_before", aggregate(manifest(self.source)))
-            if record["status"] == BLOCKED and name != "SMOKE_TEST":
+            if record["status"] == BLOCKED:
                 self.final_status = BLOCKED
                 break
             if record["status"] == UNVERIFIED:
                 self.final_status = UNVERIFIED
-        if self.final_status == BLOCKED and self.installer:
-            self.final_status = UNVERIFIED
         if not any(record["state"] == "PACKAGE_ARTIFACTS" for record in self.records):
             try:
                 self._finalize_artifacts()
@@ -858,7 +951,7 @@ def main() -> int:
     engine = Engine(args.source, args.copy, args.evidence, root=args.root, mode=args.mode)
     state = engine.run()
     print(json.dumps({"status": state["status"], "states": len(state["states"])}))
-    return 0 if state["status"] == PASS else 1
+    return 0 if state["status"] == "PERSONAL_INSTALLER_READY_FOR_MANUAL_CLUB_TEST" else 1
 
 
 if __name__ == "__main__":
