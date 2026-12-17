@@ -568,17 +568,32 @@ def test_install_and_webview2_evidence():
         report_dir = engine.evidence / "webview2"
         report_dir.mkdir()
         report = report_dir / "webview2-runtime.json"
-        report.write_text(json.dumps({"executable_path": "runtime", "file_version": "131.0.3103.56", "detection_source": "filesystem"}) + "\n", encoding="utf-8-sig")
-        record = run_state(engine, 'VERIFY_WEBVIEW2')
+        good = {"executable_path": "runtime", "file_version": "131.0.3103.56", "detection_source": "filesystem",
+                "authenticode": {"status": "Valid", "signer_subject": "CN=Microsoft Corporation"}}
+        def run_report(content, code=0):
+            def runner(command, cwd=None, timeout=900):
+                assert command[:4] == ["pwsh", "-NoProfile", "-NonInteractive", "-File"]
+                assert not report.exists(), 'old report must be removed before verification'
+                if content is not None: report.write_text(content, encoding="utf-8-sig")
+                return {"exit_code": code, "stdout": "", "stderr": ""}
+            engine.runner = runner
+            return run_state(engine, 'VERIFY_WEBVIEW2')
+        report.write_text('stale report', encoding='utf-8')
+        record = run_report(json.dumps(good))
         assert record["status"] == engine_mod.PASS
         assert record["evidence"] == {"path": "runtime", "version": "131.0.3103.56", "source": "filesystem"}
-        report.write_text('{"executable_path": null}', encoding="utf-8-sig")
-        assert run_state(engine, 'VERIFY_WEBVIEW2')["status"] == engine_mod.BLOCKED
-        report.write_text('{invalid', encoding="utf-8-sig")
-        assert run_state(engine, 'VERIFY_WEBVIEW2')["status"] == engine_mod.BLOCKED
+        for content, code in [('{"executable_path": null}', 0), ('{invalid', 0),
+                              (json.dumps({**good, "authenticode": {"status": "NotSigned", "signer_subject": "Microsoft"}}), 0),
+                              (json.dumps({**good, "authenticode": {"status": "Valid", "signer_subject": "Other vendor"}}), 0),
+                              (json.dumps(good), 1), (None, 0)]:
+            assert run_report(content,code)["status"] == engine_mod.BLOCKED
         source = (HERE / "webview2_runtime_diagnostic.ps1").read_text(encoding="utf-8")
         assert "registry scan failed for ${root}:" in source
         assert "${env:ProgramFiles(x86)}" in source
+        assert "Import-Module Microsoft.PowerShell.Security -ErrorAction Stop" in source
+        assert "Microsoft.PowerShell.Security\\Get-AuthenticodeSignature -LiteralPath $candidatePath -ErrorAction Stop" in source
+        assert "$sig.Status -eq 'Valid'" in source
+        assert "$sig.SignerCertificate.Subject -match 'Microsoft'" in source
         return True
 
 

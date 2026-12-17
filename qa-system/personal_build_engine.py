@@ -728,19 +728,26 @@ class Engine:
     def state_verify_webview2(self, attempt: int = 0) -> dict:
         if not self.artifacts.get("install_dir"):
             return self._blocked("VERIFY_WEBVIEW2", problem="no install directory")
-        command = ["powershell", "-NoProfile", "-NonInteractive", "-File",
+        # The workflow runs in PowerShell 7. Use the same edition for this
+        # child process: Windows PowerShell 5 can inherit a PowerShell 7
+        # PSModulePath and fail to auto-load Microsoft.PowerShell.Security.
+        command = ["pwsh", "-NoProfile", "-NonInteractive", "-File",
                    str(HERE / "webview2_runtime_diagnostic.ps1"),
                    "-InstallerPath", self.installer["path"], "-InstallDir", self.artifacts["install_dir"],
                    "-InstallerExitCode", "0",
                    "-OutputDir", str(self.evidence / "webview2"),
                    "-LogPath", str(self.evidence / "webview2" / "webview2-runtime.log")]
-        result = self._run_state("VERIFY_WEBVIEW2", command)
         report = self.evidence / "webview2" / "webview2-runtime.json"
+        report.unlink(missing_ok=True)
+        result = self._run_state("VERIFY_WEBVIEW2", command)
         if result.get("exit_code") == 0 and report.is_file():
             try:
                 # Windows PowerShell's Set-Content -Encoding utf8 writes a BOM.
                 data = json.loads(report.read_text(encoding="utf-8-sig"))
-                if isinstance(data, dict) and data.get("executable_path"):
+                signature = data.get("authenticode") if isinstance(data, dict) else None
+                if (isinstance(signature, dict) and signature.get("status") == "Valid"
+                        and "microsoft" in str(signature.get("signer_subject") or "").lower()
+                        and data.get("executable_path") and data.get("file_version")):
                     return self._ok("VERIFY_WEBVIEW2", command=command, result=result,
                                     evidence={"path": data["executable_path"], "version": data.get("file_version"),
                                               "source": data.get("detection_source")})

@@ -73,6 +73,11 @@ try {
   Log "installer path: $InstallerPath"
   Log "installer exit code: $InstallerExitCode"
   Log "install dir: $InstallDir"
+  # Load the signature verifier explicitly in the same PowerShell edition as
+  # the workflow. An unavailable verifier is a failure, not proof of trust.
+  Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
+  $signatureCommand = Get-Command 'Microsoft.PowerShell.Security\Get-AuthenticodeSignature' -ErrorAction Stop
+  Log "signature verifier available: $($signatureCommand.Name)"
 
   $report = [ordered]@{
     captured_at_utc = $started.ToUniversalTime().ToString('o')
@@ -183,7 +188,7 @@ try {
       $valid = $false
       if ($exists) {
         $item = Get-Item -LiteralPath $candidatePath -ErrorAction Stop
-        $sig = Get-AuthenticodeSignature -LiteralPath $candidatePath -ErrorAction Stop
+        $sig = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $candidatePath -ErrorAction Stop
         $valid = [bool]($item.VersionInfo.FileVersion -and $sig.Status -eq 'Valid' -and
                         $sig.SignerCertificate.Subject -match 'Microsoft')
         if ($valid -and -not $report.executable_path) {
