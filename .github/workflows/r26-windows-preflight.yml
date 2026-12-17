@@ -460,10 +460,29 @@ jobs:
           if ($failed) { throw 'Personal PowerShell parse-check failed; build was not run.' }
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value 'Personal PowerShell parse-check: PASS' -Encoding utf8
 
+      # The connection-fix lane is deliberately fail-closed until the queue,
+      # iframe, Windows dependency resolution, and lifecycle gates are verified.
+      # Remove this barrier only after those checks have evidence; never bypass it
+      # merely to produce an installer.
+      - name: Prepare locked connection build dependencies
+        shell: pwsh
+        run: |
+          $deps = Join-Path $env:RUNNER_TEMP 'wsm-connection-build-deps'
+          New-Item -ItemType Directory -Force $deps | Out-Null
+          Copy-Item 'qa-system/connection-build-deps/package.json' $deps
+          Copy-Item 'qa-system/connection-build-deps/package-lock.json' $deps
+          npm ci --prefix $deps --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'Locked connection dependency installation failed.' }
+          $modules = Join-Path $deps 'node_modules'
+          $esbuild = Join-Path $modules 'esbuild/bin/esbuild'
+          $version = (& node $esbuild --version)
+          if ($LASTEXITCODE -ne 0 -or $version -ne '0.25.12') { throw 'Connection bundler verification failed.' }
+          "CONNECTION_NODE_MODULES=$modules" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Run Personal build engine
         shell: pwsh
         run: |
-          python qa-system/personal_build_engine.py --source "$env:SOURCE68" --copy "$env:BUILD_COPY" --evidence "$env:BUILD_EVIDENCE"
+          python qa-system/personal_build_engine.py --source "$env:SOURCE68" --copy "$env:BUILD_COPY" --evidence "$env:BUILD_EVIDENCE" --connection-overlay-node-modules "$env:CONNECTION_NODE_MODULES"
 
       - name: Verify source68 remained byte-identical
         if: always()
@@ -491,7 +510,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: personal-build-evidence
+          name: wp-store-manager-personal-connection-fix
           path: |
             personal-build-evidence/
             personal-build-evidence/**/*.stdout.log

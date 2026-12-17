@@ -89,25 +89,47 @@ def _launch_check(exe: Path) -> dict:
         result["passed"] = bool(alive and child and not result["port_9222_listening"])
     finally:
         try:
-            subprocess.run(
+            termination = subprocess.run(
                 ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
                 capture_output=True,
                 timeout=30,
             )
-            result["terminated"] = True
-        except Exception as exc:  # pragma: no cover - best effort
-            result["terminate_error"] = str(exc)
+            result["terminated"] = termination.returncode == 0
+        except Exception:  # pragma: no cover - best effort
+            result["terminate_error"] = "TERMINATION_FAILED"
+        if not result["terminated"]:
+            result["passed"] = False
+    return result
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def _api_reachable() -> dict:
-    request = urllib.request.Request(API_BASE, headers={"User-Agent": "personal-build-gate/1"})
+    """Keyless public API check, not a WebView or native-plugin proof."""
+    request = urllib.request.Request(API_BASE, headers={"User-Agent": "personal-build-gate/1", "Accept": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
-            return {"reachable": True, "status": response.status, "url": API_BASE}
+        opener = urllib.request.build_opener(_NoRedirect())
+        with opener.open(request, timeout=20) as response:
+            status = response.status
+            data = response.read(1024 * 1024 + 1)
+            if len(data) > 1024 * 1024:
+                return {"passed": False, "reachable": True, "status": status, "category": "RESPONSE_TOO_LARGE"}
+            try:
+                payload = json.loads(data)
+            except (UnicodeError, ValueError):
+                return {"passed": False, "reachable": True, "status": status, "category": "INVALID_JSON"}
+            valid = (200 <= status < 300 and isinstance(payload, dict) and payload.get("namespace") == "wsm/v1"
+                     and isinstance(payload.get("routes"), dict))
+            return {"passed": valid, "reachable": True, "status": status,
+                    "category": "OK" if valid else "INVALID_API_SHAPE"}
     except urllib.error.HTTPError as exc:
-        return {"reachable": True, "status": exc.code, "url": API_BASE, "note": "HTTP error proves reachability"}
-    except Exception as exc:
-        return {"reachable": False, "url": API_BASE, "error": f"{type(exc).__name__}: {exc}"}
+        return {"passed": False, "reachable": True, "status": exc.code,
+                "category": "REDIRECT_REJECTED" if 300 <= exc.code < 400 else "HTTP_ERROR"}
+    except Exception:
+        return {"passed": False, "reachable": False, "status": None, "category": "NETWORK_FAILURE"}
 
 
 def _auth_probe() -> dict:
@@ -117,8 +139,8 @@ def _auth_probe() -> dict:
             return {"verified": False, "status": response.status, "note": "unexpectedly reachable without credentials"}
     except urllib.error.HTTPError as exc:
         return {"verified": False, "status": exc.code, "note": "no owner credentials available; login not exercised"}
-    except Exception as exc:
-        return {"verified": False, "error": f"{type(exc).__name__}: {exc}"}
+    except Exception:
+        return {"verified": False, "error": "NETWORK_FAILURE"}
 
 
 def main() -> int:
@@ -162,11 +184,15 @@ def main() -> int:
         ),
         "scanned_bytes": len(exe_bytes),
     }
-    allowed_http_prefixes = ("http://ipc.localhost", "http://127.0.0.1:8765")
-    unexpected_http = [
-        token for token in production_csp.split()
-        if token.startswith("http://") and not token.startswith(allowed_http_prefixes)
-    ]
+    # Compare complete CSP sources, never prefixes: an attacker-controlled
+    # hostname can begin with an allowed hostname. Never echo a rejected
+    # source, which might itself contain a secret, into the audit artifact.
+    allowed_http_sources = {"http://ipc.localhost", "http://127.0.0.1:8765"}
+    tokens = [token.lower() for directive in production_csp.split(';') for token in directive.split()]
+    unexpected_count = sum(1 for token in tokens
+                           if (token.startswith('http://') or token == 'http:')
+                           and token not in allowed_http_sources)
+    unexpected_http = ['<non-allowed-http-source>'] * unexpected_count
     checks["production_csp"] = {
         "passed": bool(production_csp)
         and "9222" not in production_csp
@@ -192,7 +218,11 @@ def main() -> int:
     else:
         checks["api_reachable"] = _api_reachable()
         checks["launch"] = _launch_check(args.exe)
-    checks["authentication"] = _auth_probe()
+    # Static-only must not make a network request. Authentication remains
+    # explicitly unverified in both modes without owner credentials.
+    checks["authentication"] = ({"verified": False, "skipped": True,
+                                  "reason": "static-only gate; no network probes"}
+                                 if args.static_only else _auth_probe())
     checks["authentication"]["verified"] = False
     checks["authentication"]["note"] = (
         "owner credentials are not available in this run; login, dashboard, "

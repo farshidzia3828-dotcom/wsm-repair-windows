@@ -155,7 +155,7 @@ try {
     if (-not $parent) { continue }
     $base = $null
     try {
-      $base = Join-Path (Join-Path (Join-Path $parent 'Microsoft') 'EdgeWebView2') 'Application'
+      $base = Join-Path (Join-Path (Join-Path $parent 'Microsoft') 'EdgeWebView') 'Application'
       $exists = Test-Path -LiteralPath $base -ErrorAction Stop
       $report.filesystem_locations += [ordered]@{ path=$base; exists=$exists; error=$null }
       if ($exists) {

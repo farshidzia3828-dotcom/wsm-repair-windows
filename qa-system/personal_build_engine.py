@@ -194,15 +194,18 @@ class Runner:
 
 class Engine:
     def __init__(self, source: Path, copy: Path, evidence: Path, root: Path | None = None,
-                 runner: Runner | None = None, mode: str = "offlineInstaller", workflow: Path | None = None):
+                 runner: Runner | None = None, mode: str = "offlineInstaller", workflow: Path | None = None,
+                 connection_overlay_modules: Path | None = None):
         self.source = source.resolve()
         self.copy = copy.resolve()
         self.evidence = evidence.resolve()
         self.root = (root or REPO_ROOT).resolve()
         self.workflow = (workflow or (self.root / ".github" / "workflows" / "r26-windows-preflight.yml")).resolve()
         self.mode = mode
+        self.connection_overlay_modules = connection_overlay_modules.resolve() if connection_overlay_modules else None
         self.runner = runner or Runner()
         self.evidence.mkdir(parents=True, exist_ok=True)
+        self._started: dict[str, float] = {}
         self.records: list[dict] = []
         self.artifacts: dict[str, str] = {}
         self.installer: dict | None = None
@@ -307,12 +310,24 @@ class Engine:
 
     def state_copy_source(self, attempt: int = 0) -> dict:
         if self.copy.exists() and any(self.copy.iterdir()):
+            if self.connection_overlay_modules is not None:
+                return self._blocked("COPY_SOURCE", problem="connection overlay refuses reuse of an existing build copy")
             return self._ok("COPY_SOURCE", evidence={"mode": "reused"})
         if self.copy.exists():
             shutil.rmtree(self.copy)
         self.copy.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(self.source, self.copy, ignore=shutil.ignore_patterns("node_modules", "target", ".git"))
-        return self._ok("COPY_SOURCE", evidence={"mode": "copied", "files": len(manifest(self.copy))})
+        evidence = {"mode": "copied", "files": len(manifest(self.copy))}
+        if self.connection_overlay_modules is not None:
+            try:
+                from personal_connection_overlay import overlay
+                audit = overlay(self.copy, self.connection_overlay_modules)
+                evidence["connection_overlay"] = audit
+                (self.evidence / "connection-overlay.json").write_text(
+                    json.dumps(audit, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            except Exception as exc:  # fail closed; never continue with an unpatched build
+                return self._blocked("COPY_SOURCE", problem=f"connection overlay failed: {type(exc).__name__}")
+        return self._ok("COPY_SOURCE", evidence=evidence)
 
     def state_prepare_config(self, attempt: int = 0) -> dict:
         if self.mode not in {"offlineInstaller", "embedBootstrapper"}:
@@ -473,6 +488,8 @@ class Engine:
         return self._ok("VERIFY_CARGO_LOCK", evidence={"sha256": digest, "bytes": lock.stat().st_size})
 
     def state_fetch_rust(self, attempt: int = 0) -> dict:
+        if self.connection_overlay_modules is not None:
+            (self.evidence / "connection-http-features.json").unlink(missing_ok=True)
         metadata_command = ["cargo", "metadata", "--locked", "--format-version", "1",
                             "--manifest-path", "src-tauri/Cargo.toml"]
         fetch_command = ["cargo", "fetch", "--locked", "--manifest-path", "src-tauri/Cargo.toml"]
@@ -524,10 +541,21 @@ class Engine:
                     json.dumps(metadata_report, indent=2) + "\n", encoding="utf-8")
             except Exception as exc:
                 metadata_report = {"error": f"{type(exc).__name__}: {exc}"}
+        feature_report = None
+        if self.connection_overlay_modules is not None:
+            try:
+                from personal_connection_overlay import verify_resolved_http_features
+                if metadata is None:
+                    raise ValueError("cargo metadata missing")
+                feature_report = verify_resolved_http_features(json.loads(metadata.get("stdout") or ""))
+                (self.evidence / "connection-http-features.json").write_text(
+                    json.dumps(feature_report, indent=2) + "\n", encoding="utf-8")
+            except Exception as exc:
+                return self._blocked("FETCH_RUST", problem=f"HTTP plugin feature verification failed: {type(exc).__name__}")
         return self._ok("FETCH_RUST", evidence={
             "commands": ["cargo metadata --locked", "cargo fetch --locked",
                          f"cargo fetch --locked --target {WINDOWS_TARGET}"],
-            "metadata": metadata_report,
+            "metadata": metadata_report, "http_features": feature_report,
         })
 
     def state_doctor_final(self, attempt: int = 0) -> dict:
@@ -553,6 +581,14 @@ class Engine:
                              problem="production executable not produced", evidence={"expected": str(exe)})
 
     def state_static_gate(self, attempt: int = 0) -> dict:
+        if self.connection_overlay_modules is not None:
+            try:
+                from personal_connection_overlay import verify_experimental_overlay
+                overlay_audit = json.loads((self.evidence / "connection-overlay.json").read_text(encoding="utf-8"))
+                hashes = overlay_audit["audited_hashes"]
+                verify_experimental_overlay(self.copy, hashes)
+            except Exception as exc:
+                return self._blocked("STATIC_GATE", problem=f"connection overlay verification failed: {type(exc).__name__}")
         command = [sys.executable, str(HERE / "personal_build_gate.py"),
                    "--exe", self.artifacts.get("executable", ""),
                    "--project", str(self.copy),
@@ -570,9 +606,14 @@ class Engine:
         candidates = sorted(bundle_dir.rglob("*.exe")) if bundle_dir.is_dir() else []
         setup = next((item for item in candidates if "setup" in item.name.lower()), None) or (candidates[0] if candidates else None)
         if result.get("exit_code") == 0 and setup:
-            target = self.evidence / "WP-Store-Manager-Personal-Unsigned-Setup.exe"
+            filename = ("WP-Store-Manager-Personal-Connection-Fix-Unsigned-Setup.exe"
+                        if self.connection_overlay_modules is not None
+                        else "WP-Store-Manager-Personal-Unsigned-Setup.exe")
+            target = self.evidence / filename
             shutil.copy2(setup, target)
             self.installer = {"path": str(target), "size": target.stat().st_size, "sha256": sha256_file(target)}
+            (self.evidence / "installer-identity.json").write_text(
+                json.dumps(self.installer, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             self.artifacts["installer"] = str(target)
             return self._ok("NSIS_BUNDLE", command=command, result=result,
                             evidence={"setup": str(setup), "sha256": self.installer["sha256"]})
@@ -659,6 +700,14 @@ class Engine:
         if wrapper["status"] == "INSTALL_SUCCESS":
             self.artifacts["install_dir"] = str(install_dir)
             return self._ok("INSTALL", command=safe_command, result=result, evidence=evidence)
+        # A partial installation is eligible for guarded cleanup only when the
+        # installer is known to have exited and its own uninstaller exists.
+        # Unknown/failed wrappers are never treated as proof of process exit.
+        if (self.connection_overlay_modules is not None and install_dir is not None
+                and wrapper["status"] in {"INSTALLER_NONZERO_EXIT", "INSTALLER_EXIT_ZERO_BUT_FILES_MISSING"}
+                and result.get("exit_code") == 0 and wrapper["has_exited"] is True
+                and type(wrapper["installer_exit_code"]) is int and files_report.get("uninstaller")):
+            self.artifacts["partial_install_dir"] = str(install_dir)
         return self._blocked("INSTALL", command=safe_command, result=result,
                              problem=wrapper["status"], evidence=evidence)
 
@@ -733,7 +782,52 @@ class Engine:
             return self._ok("SMOKE_TEST", command=command, result=result, evidence=data)
         return self._blocked("SMOKE_TEST", command=command, result=result, problem="WebView2 or security audit failed", evidence=data)
 
+    def _connection_uninstall(self, *, prelaunch: bool = False, partial: bool = False) -> dict:
+        """Conservative uninstall; never infer success from manual file removal.
+
+        Prelaunch is only used after WebView2 verification fails, before this
+        engine has launched the app. It refuses cleanup if a matching process is
+        running or any candidate process path cannot be inspected.
+        """
+        install_dir = self.artifacts.get("partial_install_dir" if partial else "install_dir")
+        pid = str(self.artifacts.get("process_id", ""))
+        valid_pid = pid.isdigit() and int(pid) > 0
+        if (not install_dir or (partial and not prelaunch) or (not prelaunch and not valid_pid)
+                or (prelaunch and pid)):
+            return self._blocked("UNINSTALL", problem="BLOCKED_UNINSTALL: install directory or app PID unavailable")
+        directory = Path(install_dir)
+        exe = directory / "wsm-desktop.exe"
+        candidates = sorted(directory.rglob("uninstall.exe"))
+        if not candidates:
+            return self._blocked("UNINSTALL", problem="BLOCKED_UNINSTALL: uninstaller not found")
+        uninstaller = str(candidates[0]).replace("'", "''")
+        expected = str(exe).replace("'", "''")
+        if prelaunch:
+            process_guard = (
+                "$running=@(Get-CimInstance Win32_Process -Filter \"Name='wsm-desktop.exe'\" -ErrorAction Stop); "
+                f"if (@($running | Where-Object {{ -not $_.ExecutablePath -or $_.ExecutablePath -eq '{expected}' }}).Count -gt 0) {{ exit 3 }}; "
+            )
+        else:
+            process_guard = (f"$app=Get-Process -Id {int(pid)} -ErrorAction SilentlyContinue; "
+                             f"if ($app) {{ if ($app.Path -ne '{expected}') {{ exit 3 }}; "
+                             "$app | Stop-Process -Force -ErrorAction Stop; $app.WaitForExit() }; ")
+        script = ("$ErrorActionPreference='Stop'; " + process_guard +
+                  f"$p=Start-Process -FilePath '{uninstaller}' -ArgumentList '/S' -Wait -PassThru; "
+                  "$p.WaitForExit(); $p.Refresh(); Write-Output ('UNINSTALL_EXIT_CODE=' + $p.ExitCode)")
+        command = ["powershell", "-NoProfile", "-NonInteractive", "-Command", script]
+        result = self._run_state("UNINSTALL", command)
+        match = re.search(r"^UNINSTALL_EXIT_CODE=(-?\d+)$", result.get("stdout") or "", re.MULTILINE)
+        code = int(match.group(1)) if match else None
+        data = {"uninstaller": str(candidates[0]), "uninstaller_exit_code": code,
+                "executable": str(exe), "executable_removed": not exe.exists()}
+        (self.evidence / "uninstall-report.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        if result.get("exit_code") == 0 and code == 0 and not exe.exists():
+            return self._ok("UNINSTALL", command=command, result=result, evidence=data)
+        return self._blocked("UNINSTALL", command=command, result=result, problem="BLOCKED_UNINSTALL", evidence=data)
+
     def state_uninstall(self, attempt: int = 0) -> dict:
+        if self.connection_overlay_modules is not None:
+            return self._connection_uninstall()
         install_dir = self.artifacts.get("install_dir")
         if not install_dir:
             return self._blocked("UNINSTALL", problem="no install directory")
@@ -773,7 +867,8 @@ class Engine:
         required = {"DOCTOR_FINAL", "TAURI_BUILD", "STATIC_GATE", "NSIS_BUNDLE", "INSTALL", "VERIFY_WEBVIEW2", "LAUNCH", "SMOKE_TEST", "UNINSTALL", "VERIFY_SOURCE"}
         passed = {r["state"] for r in self.records if r["status"] == PASS}
         if status == PASS and required <= passed:
-            status = "PERSONAL_INSTALLER_READY_FOR_MANUAL_CLUB_TEST"
+            status = ("PERSONAL_INSTALLER_READY_FOR_CONNECTION_TEST" if self.connection_overlay_modules is not None
+                      else "PERSONAL_INSTALLER_READY_FOR_MANUAL_CLUB_TEST")
         self.final_status = status
         notice = self._write_notice(status)
         report = {
@@ -916,11 +1011,24 @@ class Engine:
         states = {name: getattr(self, f"state_{name.lower()}") for name in STATES}
         for name in STATES:
             fn = states[name]
-            retryable = name in {"RESOLVE_NODE_LOCK", "RESOLVE_CARGO_LOCK"}
+            retryable = self.connection_overlay_modules is None and name in {"RESOLVE_NODE_LOCK", "RESOLVE_CARGO_LOCK"}
             record = self._execute(name, fn, retryable=retryable)
             self.artifacts.setdefault("source_hash_before", aggregate(manifest(self.source)))
             if record["status"] == BLOCKED:
                 self.final_status = BLOCKED
+                cleanup = None
+                if self.connection_overlay_modules is not None:
+                    if name == "INSTALL" and self.artifacts.get("partial_install_dir") and not self.artifacts.get("process_id"):
+                        cleanup = lambda attempt: self._connection_uninstall(prelaunch=True, partial=True)
+                    elif name == "SMOKE_TEST" and self.artifacts.get("install_dir") and self.artifacts.get("process_id"):
+                        cleanup = self.state_uninstall
+                    elif name == "VERIFY_WEBVIEW2" and self.artifacts.get("install_dir") and not self.artifacts.get("process_id"):
+                        cleanup = lambda attempt: self._connection_uninstall(prelaunch=True)
+                if cleanup is not None:
+                    try:
+                        self._execute("UNINSTALL", cleanup, retryable=False)
+                    except Exception as exc:
+                        self._record("UNINSTALL", BLOCKED, problem=f"BLOCKED_UNINSTALL: {type(exc).__name__}")
                 break
             if record["status"] == UNVERIFIED:
                 self.final_status = UNVERIFIED
@@ -953,11 +1061,14 @@ def main() -> int:
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--root", type=Path, default=REPO_ROOT)
     parser.add_argument("--mode", default="offlineInstaller", choices=["offlineInstaller", "embedBootstrapper"])
+    parser.add_argument("--connection-overlay-node-modules", type=Path,
+                        help="experimental overlay dependency directory; not release-ready")
     args = parser.parse_args()
-    engine = Engine(args.source, args.copy, args.evidence, root=args.root, mode=args.mode)
+    engine = Engine(args.source, args.copy, args.evidence, root=args.root, mode=args.mode,
+                    connection_overlay_modules=args.connection_overlay_node_modules)
     state = engine.run()
     print(json.dumps({"status": state["status"], "states": len(state["states"])}))
-    return 0 if state["status"] == "PERSONAL_INSTALLER_READY_FOR_MANUAL_CLUB_TEST" else 1
+    return 0 if state["status"] in {"PERSONAL_INSTALLER_READY_FOR_MANUAL_CLUB_TEST", "PERSONAL_INSTALLER_READY_FOR_CONNECTION_TEST"} else 1
 
 
 if __name__ == "__main__":
