@@ -46,8 +46,11 @@ class OverlayTests(unittest.TestCase):
     def test_architecture_source_audit(self):
         words = ['Work'+'er','Shared'+'Work'+'er','Message'+'Channel','post'+'Message','que'+'ue','ret'+'ry']
         for file in ('personal_connection_engine.js','personal_connection_overlay.py'):
-            text = (target.HERE/file).read_text(encoding='utf-8').lower()
-            for word in words: self.assertNotIn(word.lower(),text,(file,word))
+            text = (target.HERE/file).read_text(encoding='utf-8')
+            # The static audit must name forbidden tokens to detect them;
+            # exclude that audit code, not the generated application code.
+            if file.endswith('.py'): text = text.split('\ndef audit_experimental_overlay(',1)[0]
+            for word in words: self.assertNotIn(word.lower(),text.lower(),(file,word))
         code = (target.HERE/'personal_connection_engine.js').read_text(encoding='utf-8')
         names = re.findall(r'^  (?:async )?function (\w+)\(',code,re.M)
         self.assertEqual(names,['normalizeStoreUrl','detectRuntime','classifySafeError','redactDiagnostic','publicStoreTest','connectStore'])
@@ -86,6 +89,108 @@ class OverlayTests(unittest.TestCase):
             payload.write_text('test-only',encoding='utf-8')
             with self.assertRaises(ValueError):target.verify_experimental_overlay(self.copy)
         finally:payload.unlink(missing_ok=True)
+
+    def test_real_static_gate_ignores_unshipped_build_dependencies(self):
+        with tempfile.TemporaryDirectory(prefix='wsm-gate-regression-') as folder:
+            root = Path(folder); copy = root/'copy'; shutil.copytree(self.copy,copy)
+            for rel in ('node_modules/example/fixtures/input.txt','src-tauri/target/debug/build/example/fixtures/input.txt'):
+                path=copy/rel; path.parent.mkdir(parents=True,exist_ok=True); path.write_text('test only')
+            evidence=root/'evidence'
+            engine=build_engine.Engine(target.PROTECTED,copy,evidence,connection_overlay_modules=Path(DEPS))
+            fake_exe=root/'unit-test.exe';fake_exe.write_bytes(b'test-only-binary')
+            engine.artifacts['executable']=str(fake_exe)
+            (evidence/'connection-overlay.json').write_text(json.dumps(self.result),encoding='utf-8')
+            self.assertEqual(engine.state_static_gate()['status'],build_engine.PASS)
+            self.assertTrue(json.loads((evidence/'personal-build-gate.json').read_text())['passed'])
+            fake_exe.write_bytes(b'test-only-9222-marker')
+            self.assertEqual(engine.state_static_gate()['status'],build_engine.BLOCKED)
+            self.assertFalse(json.loads((evidence/'personal-build-gate.json').read_text())['checks']['no_cdp_marker']['passed'])
+            fake_exe.write_bytes(b'test-only-binary')
+            path=copy/'wsm-app/dist/sample.fixture.js';path.write_text('test only')
+            self.assertEqual(engine.state_static_gate()['status'],build_engine.BLOCKED)
+            report=json.loads((evidence/'connection-security-audit.json').read_text())
+            self.assertFalse(next(x for x in report['checks'] if x['id']=='packaged_asset_hygiene')['passed'])
+            self.assertIn('Traceback',next(x for x in report['checks'] if x['id']=='overlay_security_invariants')['evidence']['traceback'])
+
+    def test_static_gate_controls_invalid_and_missing_inputs(self):
+        with tempfile.TemporaryDirectory(prefix='wsm-invalid-gate-') as folder:
+            root=Path(folder); copy=root/'copy'; shutil.copytree(self.copy,copy)
+            evidence=root/'evidence'
+            engine=build_engine.Engine(target.PROTECTED,copy,evidence,connection_overlay_modules=Path(DEPS),
+                runner=lambda command,cwd,timeout:{'exit_code':0,'stdout':'','stderr':''})
+            (evidence/'connection-overlay.json').write_text(json.dumps(self.result),encoding='utf-8')
+            tests=[('src-tauri/tauri.conf.json',b'{'),('src-tauri/src/lib.rs',b'no registration'),
+                   ('src-tauri/capabilities/default.json',b'{"permissions":[]}'),
+                   ('wsm-app/dist/personal-connection-bundle.js',b'console.log(key);'),
+                   ('wsm-app/dist/personal-connection-bundle.js',b'new Worker("x")')]
+            for name,payload in tests:
+                path=copy/name; original=path.read_bytes()
+                try:
+                    path.write_bytes(payload)
+                    self.assertEqual(engine.state_static_gate()['status'],build_engine.BLOCKED,name)
+                    report=json.loads((evidence/'connection-security-audit.json').read_text())
+                    self.assertTrue(any(not item['passed'] for item in report['checks']))
+                    for item in report['checks']:
+                        if item['problem']=='STATIC_GATE_INTERNAL_ERROR':self.assertIn('Traceback',item['evidence']['traceback'])
+                finally:path.write_bytes(original)
+            path=copy/'wsm-app/dist/personal-connection-bundle.js';saved=path.read_bytes();path.unlink()
+            self.assertEqual(engine.state_static_gate()['status'],build_engine.BLOCKED)
+            path.write_bytes(saved)
+            outside=root/'outside.js';outside.write_bytes(saved);path.unlink()
+            try:
+                try:path.symlink_to(outside)
+                except OSError:self.skipTest('symlinks unavailable')
+                self.assertEqual(engine.state_static_gate()['status'],build_engine.BLOCKED)
+                details=json.loads((evidence/'connection-security-audit.json').read_text())
+                self.assertTrue(any('outside build copy' in item['evidence'].get('exception_repr','') for item in details['checks']))
+            finally:path.unlink(missing_ok=True)
+
+    def test_packaged_engine_behavior_without_real_network(self):
+        script=r'''
+const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
+const ctx={window:{},URL,AbortController,setTimeout,clearTimeout,Response,Request,Headers,ReadableStream,TextEncoder,Uint8Array,console};
+vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),ctx);const e=ctx.window.WsmConnection;
+(async()=>{let get=0,post=0;const reply=()=>new Response(JSON.stringify({namespace:'wsm/v1',routes:{}}));
+ await e.publicStoreTest('https://rointansupplement.ir',{isTauri:false,webFetch:async(u,i)=>{get++;assert.equal(i.method,'GET');assert.equal(i.body,undefined);assert.equal(i.headers.Authorization,undefined);return reply()}});
+ await e.publicStoreTest('https://rointansupplement.ir',{isTauri:true,nativeFetch:async(u,i)=>{get++;assert.equal(i.maxRedirections,0);return reply()}});
+ await assert.rejects(e.connectStore('https://rointansupplement.ir','test-secret',{isTauri:true,nativeFetch:async(u,i)=>{post++;assert.equal(i.maxRedirections,0);return new Response(null,{status:307})}}),x=>x.category==='REDIRECT_REJECTED');
+ assert.equal(get,2);assert.equal(post,1);assert.throws(()=>e.normalizeStoreUrl('http://rointansupplement.ir'));})().catch(e=>{console.error(e);process.exit(1)});
+'''
+        proc=subprocess.run(['node','-e',script,str(self.copy/'wsm-app/dist/personal-connection-bundle.js')],capture_output=True,text=True,timeout=10)
+        self.assertEqual(proc.returncode,0,proc.stderr)
+
+    def test_logging_and_bridge_checks_reject_even_with_updated_hash(self):
+        with tempfile.TemporaryDirectory(prefix='wsm-token-test-') as folder:
+            copy=Path(folder)/'copy';shutil.copytree(self.copy,copy)
+            bundle=copy/'wsm-app/dist/personal-connection-bundle.js';original=bundle.read_bytes()
+            for injected,check in [(b'\nconsole.log(key);','connection_no_debug_logging'),
+                                   (b'\nnew Worker("test.js");','connection_no_experimental_bridge')]:
+                bundle.write_bytes(original+injected)
+                hashes=dict(self.result['audited_hashes']);hashes['wsm-app/dist/personal-connection-bundle.js']=hashlib.sha256(bundle.read_bytes()).hexdigest()
+                report=target.audit_experimental_overlay(copy,hashes)
+                self.assertFalse(next(x for x in report['checks'] if x['id']==check)['passed'])
+                self.assertFalse(report['passed'])
+
+    def test_packaging_roots_cannot_be_redirected(self):
+        with tempfile.TemporaryDirectory(prefix='wsm-package-scope-') as folder:
+            copy=Path(folder)/'copy';shutil.copytree(self.copy,copy)
+            config=copy/'src-tauri/tauri.conf.json';baseline=json.loads(config.read_text())
+            for mode in ('frontend','resources'):
+                data=json.loads(json.dumps(baseline))
+                if mode=='frontend':data['build']['frontendDist']='../node_modules'
+                else:data['bundle']['resources']=['../node_modules/fixture']
+                config.write_text(json.dumps(data),encoding='utf-8')
+                report=target.audit_experimental_overlay(copy,self.result['audited_hashes'])
+                self.assertFalse(next(x for x in report['checks'] if x['id']=='packaged_asset_roots')['passed'])
+
+    def test_missing_overlay_manifest_reports_traceback(self):
+        with tempfile.TemporaryDirectory(prefix='wsm-missing-audit-') as folder:
+            evidence=Path(folder)/'evidence'
+            engine=build_engine.Engine(target.PROTECTED,self.copy,evidence,connection_overlay_modules=Path(DEPS))
+            self.assertEqual(engine.state_static_gate()['status'],build_engine.BLOCKED)
+            details=json.loads((evidence/'connection-overlay-failure.json').read_text())
+            self.assertIn('Traceback',details['evidence']['traceback'])
+            self.assertEqual(details['evidence']['exception_type'],'FileNotFoundError')
 
     def test_http_feature_resolution(self):
         payload={'packages':[{'name':'tauri-plugin-http','version':'2.10.0','id':'test'}],

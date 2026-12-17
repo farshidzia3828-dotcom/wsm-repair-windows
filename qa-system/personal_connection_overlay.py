@@ -107,8 +107,15 @@ def overlay(copy: Path, node_modules: Path):
 def verify_experimental_overlay(copy: Path, expected_hashes=None):
     import tomllib
     import prepare_personal_build as prep
-    copy = Path(copy)
-    if prep.check_no_qa_tooling(copy): raise ValueError('test tooling in build copy')
+    copy = Path(copy).resolve(strict=True)
+    # Resolve each input before reading it, including all parent directories.
+    # A link that escapes the isolated tree is never an acceptable input.
+    for name in (*AUDITED_FILES, 'src-tauri/tauri.conf.json', 'package.json', 'wsm-app/dist'):
+        candidate = (copy/name).resolve(strict=True)
+        if not candidate.is_relative_to(copy): raise ValueError('overlay input outside build copy: '+name)
+    # Only the packaged frontend is relevant; dependencies and compiler outputs
+    # commonly contain test material but are not shipped as frontend assets.
+    if prep.check_no_qa_tooling(copy/'wsm-app/dist'): raise ValueError('test tooling in packaged assets')
     hashes = {name:hashlib.sha256((copy/name).read_bytes()).hexdigest() for name in AUDITED_FILES}
     if expected_hashes is not None and hashes != expected_hashes: raise ValueError('audited files changed')
     config = json.loads((copy/'src-tauri/tauri.conf.json').read_text(encoding='utf-8-sig'))
@@ -169,3 +176,121 @@ def verify_resolved_http_features(payload):
     if not required.issubset(enabled) or enabled & forbidden or any(x.startswith('native-tls') for x in enabled):
         raise ValueError('unsafe or missing HTTP plugin features')
     return {'plugin_version': '2.10.0', 'features': sorted(enabled)}
+
+
+def audit_experimental_overlay(copy: Path, expected_hashes):
+    """Run independent, fail-closed checks without traversing build dependencies.
+
+    Successful checks are static evidence; they do not prove a network connection.
+    The existing verifier remains an additional required check.
+    """
+    import traceback
+    import prepare_personal_build as prep
+    root = Path(copy).resolve()
+    checks = []
+    def check(identifier, relative, operation):
+        record = {'id': identifier, 'passed': False, 'file': str(relative),
+                  'evidence': {}, 'problem': None, 'remediation': None}
+        try:
+            result = operation()
+            if result is not True:
+                record['problem'] = 'check did not pass'
+                record['remediation'] = 'Inspect the indicated build input.'
+            else:
+                record['passed'] = True
+        except Exception as exc:
+            # Input is a local build tree. Never serialize file content or command bodies.
+            record['problem'] = 'STATIC_GATE_INTERNAL_ERROR'
+            record['remediation'] = 'Inspect the exception and affected input.'
+            record['evidence'] = {'exception_type': type(exc).__name__,
+                                  'exception_repr': repr(exc), 'traceback': traceback.format_exc()}
+        checks.append(record)
+    def path(name):
+        candidate = (root / name).resolve(strict=True)
+        if not candidate.is_relative_to(root):
+            raise ValueError('overlay input outside build copy: ' + name)
+        return candidate
+    def text(name): return path(name).read_text(encoding='utf-8-sig')
+    def parse(name): return json.loads(text(name))
+    def hashes():
+        if not isinstance(expected_hashes,dict) or set(expected_hashes) != set(AUDITED_FILES):
+            return False
+        return all(hashlib.sha256(path(name).read_bytes()).hexdigest() == expected_hashes[name] for name in AUDITED_FILES)
+    def capability():
+        cap = parse('src-tauri/capabilities/default.json')
+        baseline = json.loads((PROTECTED/'src-tauri/capabilities/default.json').read_text(encoding='utf-8'))
+        for entry in baseline['permissions']:
+            if isinstance(entry,dict) and entry.get('identifier') == 'http:default': entry['allow'] = SCOPE
+        return cap == baseline
+    def config():
+        data = parse('src-tauri/tauri.conf.json')
+        csp = data['app']['security']['csp']
+        return isinstance(csp,str) and bool(csp.strip()) and 'unsafe-eval' not in csp and '9222' not in csp
+    def plugin():
+        return '.plugin(tauri_plugin_http::init())' in text('src-tauri/src/lib.rs')
+    def assets():
+        dist = path('wsm-app/dist')
+        # Do not allow hidden content or traversal through linked assets.
+        for directory, dirs, files in os.walk(dist, followlinks=False):
+            for name in dirs + files:
+                if (Path(directory)/name).is_symlink(): return False
+        return not prep.check_no_qa_tooling(dist)
+    def package_inputs():
+        current = parse('src-tauri/tauri.conf.json')
+        baseline = json.loads((PROTECTED/'src-tauri/tauri.conf.json').read_text(encoding='utf-8'))
+        return (current.get('build',{}).get('frontendDist') == baseline.get('build',{}).get('frontendDist')
+                and current.get('bundle',{}).get('resources') == baseline.get('bundle',{}).get('resources'))
+    def source():
+        current = prep.manifest(PROTECTED)
+        return len(current) == 567 and prep.aggregate(current) == EXPECTED
+    check('audited_file_integrity','overlay manifest',hashes)
+    bundle_name = 'wsm-app/dist/personal-connection-bundle.js'
+    page_name = 'wsm-app/dist/connect.html'
+    def bundle_section(start, end):
+        bundle = text(bundle_name)
+        a = bundle.index(start)
+        return bundle[a:bundle.index(end,a)]
+    def public_section(): return bundle_section('async function publicStoreTest(', 'async function connectStore(')
+    def sensitive_section(): return bundle_section('async function connectStore(', 'return Object.freeze(')
+    def url_section(): return bundle_section('function normalizeStoreUrl(', 'function detectRuntime(')
+    check('connection_asset',bundle_name,
+          lambda: all(x in text(bundle_name) for x in ('WsmConnection','plugin:http|fetch')))
+    check('desktop_native_transport',bundle_name,
+          lambda: 'window.WsmNativeFetch = fetch' in text(bundle_name) and 'deps.nativeFetch(url,' in sensitive_section())
+    check('browser_fetch_transport',page_name,
+          lambda: 'window.fetch && window.fetch.bind(window)' in text(page_name) and 'deps.webFetch' in public_section())
+    check('public_get_without_credentials',bundle_name,
+          lambda: all(x in public_section() for x in ('method: "GET"', 'credentials: "omit"', 'sender(url, init)'))
+          and not re.search(r'Authorization|access_key|api_key|\bbody\s*:', public_section(), re.I))
+    check('single_sensitive_request',bundle_name,
+          lambda: sensitive_section().count('deps.nativeFetch(url,') == 1 and 'method: "POST"' in sensitive_section())
+    check('https_only',bundle_name,
+          lambda: 'url.protocol !== "https:"' in url_section() and 'url.hostname !== HOST' in url_section())
+    check('redirect_rejection',bundle_name,
+          lambda: 'maxRedirections: 0' in sensitive_section() and 'REDIRECT_REJECTED' in sensitive_section())
+    def page_logging_unchanged():
+        current = text('wsm-app/dist/connect.html')
+        canonical = (PROTECTED/'wsm-app/dist/connect.html').read_text(encoding='utf-8')
+        lines = lambda value: [line.strip() for line in value.splitlines() if re.search(r'\bconsole\s*\.',line)]
+        return lines(current) == lines(canonical)
+    check('connection_page_logging','wsm-app/dist/connect.html',page_logging_unchanged)
+    check('connection_no_debug_logging','wsm-app/dist/personal-connection-bundle.js',
+          lambda: re.search(r'\bconsole\s*\.', text('wsm-app/dist/personal-connection-bundle.js')) is None)
+    check('connection_no_experimental_bridge','wsm-app/dist/personal-connection-bundle.js',
+          lambda: re.search(r'\b(?:Worker|SharedWorker|MessageChannel|postMessage|queue)\b',
+                            text('wsm-app/dist/personal-connection-bundle.js'),re.I) is None)
+    def page_bridges_unchanged():
+        pattern = r'\b(?:Worker|SharedWorker|MessageChannel|postMessage|queue)\b'
+        original = (PROTECTED/'wsm-app/dist/connect.html').read_text(encoding='utf-8')
+        return re.findall(pattern,text(page_name),re.I) == re.findall(pattern,original,re.I)
+    check('connection_page_no_new_bridge',page_name,page_bridges_unchanged)
+    check('plugin_registration','src-tauri/src/lib.rs',plugin)
+    check('capability_scope','src-tauri/capabilities/default.json',capability)
+    check('production_csp','src-tauri/tauri.conf.json',config)
+    check('packaged_asset_roots','src-tauri/tauri.conf.json',package_inputs)
+    check('packaged_asset_hygiene','wsm-app/dist',assets)
+    check('canonical_source','source68/wp-store-manager',source)
+    check('package_json','package.json',lambda: isinstance(parse('package.json'),dict))
+    check('overlay_security_invariants','connection overlay',lambda: bool(verify_experimental_overlay(root,expected_hashes)))
+    return {'passed': all(c['passed'] for c in checks), 'checks': checks,
+            'scope': 'Static checks of packaged inputs, not proof of real network or runtime behavior.'}

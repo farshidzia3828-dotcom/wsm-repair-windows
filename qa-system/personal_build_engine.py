@@ -583,12 +583,26 @@ class Engine:
     def state_static_gate(self, attempt: int = 0) -> dict:
         if self.connection_overlay_modules is not None:
             try:
-                from personal_connection_overlay import verify_experimental_overlay
+                from personal_connection_overlay import audit_experimental_overlay
                 overlay_audit = json.loads((self.evidence / "connection-overlay.json").read_text(encoding="utf-8"))
-                hashes = overlay_audit["audited_hashes"]
-                verify_experimental_overlay(self.copy, hashes)
+                report = audit_experimental_overlay(self.copy, overlay_audit["audited_hashes"])
+                report_path = self.evidence / "connection-security-audit.json"
+                report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                if not report["passed"]:
+                    failed = [item["id"] for item in report["checks"] if not item["passed"]]
+                    return self._blocked("STATIC_GATE", problem="connection checks failed: " + ", ".join(failed),
+                                         evidence={"audit_report": str(report_path)})
             except Exception as exc:
-                return self._blocked("STATIC_GATE", problem=f"connection overlay verification failed: {type(exc).__name__}")
+                import traceback
+                trace = traceback.format_exc()
+                details = {"id": "connection_overlay_verification", "passed": False,
+                           "file": str(self.copy), "evidence": {"exception_type": type(exc).__name__,
+                           "exception_repr": repr(exc), "traceback": trace},
+                           "problem": str(exc), "remediation": "Inspect the failing verification check."}
+                (self.evidence / "connection-overlay-failure.json").write_text(
+                    json.dumps(details, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                return self._blocked("STATIC_GATE", problem=f"connection overlay verification failed: {type(exc).__name__}",
+                                     evidence={"failure_report": str(self.evidence / "connection-overlay-failure.json")})
         command = [sys.executable, str(HERE / "personal_build_gate.py"),
                    "--exe", self.artifacts.get("executable", ""),
                    "--project", str(self.copy),
