@@ -674,11 +674,17 @@ class Engine:
         result = self._run_state("VERIFY_WEBVIEW2", command)
         report = self.evidence / "webview2" / "webview2-runtime.json"
         if result.get("exit_code") == 0 and report.is_file():
-            data = json.loads(report.read_text(encoding="utf-8"))
-            return self._ok("VERIFY_WEBVIEW2", command=command, result=result,
-                            evidence={"path": data.get("path"), "version": data.get("version")})
+            try:
+                # Windows PowerShell's Set-Content -Encoding utf8 writes a BOM.
+                data = json.loads(report.read_text(encoding="utf-8-sig"))
+                if isinstance(data, dict) and data.get("executable_path"):
+                    return self._ok("VERIFY_WEBVIEW2", command=command, result=result,
+                                    evidence={"path": data["executable_path"], "version": data.get("file_version"),
+                                              "source": data.get("detection_source")})
+            except (OSError, ValueError):
+                pass
         return self._blocked("VERIFY_WEBVIEW2", command=command, result=result,
-                             problem="WebView2 runtime not detected after install")
+                             problem="WebView2 diagnostic failed or runtime not found; inspect logs and report")
 
     def state_launch(self, attempt: int = 0) -> dict:
         exe = Path(self.artifacts.get("install_dir", "")) / "wsm-desktop.exe"

@@ -567,10 +567,18 @@ def test_install_and_webview2_evidence():
         engine.installer = {"path": str(engine.evidence / "setup.exe")}
         report_dir = engine.evidence / "webview2"
         report_dir.mkdir()
-        (report_dir / "webview2-runtime.json").write_text(json.dumps({"path": "runtime", "version": "131.0.3103.56"}) + "\n")
-        run_state(engine, 'VERIFY_WEBVIEW2')
-        assert status_of(engine, "VERIFY_WEBVIEW2") == engine_mod.PASS
-        assert engine.records[-1]["evidence"]["version"] == "131.0.3103.56"
+        report = report_dir / "webview2-runtime.json"
+        report.write_text(json.dumps({"executable_path": "runtime", "file_version": "131.0.3103.56", "detection_source": "filesystem"}) + "\n", encoding="utf-8-sig")
+        record = run_state(engine, 'VERIFY_WEBVIEW2')
+        assert record["status"] == engine_mod.PASS
+        assert record["evidence"] == {"path": "runtime", "version": "131.0.3103.56", "source": "filesystem"}
+        report.write_text('{"executable_path": null}', encoding="utf-8-sig")
+        assert run_state(engine, 'VERIFY_WEBVIEW2')["status"] == engine_mod.BLOCKED
+        report.write_text('{invalid', encoding="utf-8-sig")
+        assert run_state(engine, 'VERIFY_WEBVIEW2')["status"] == engine_mod.BLOCKED
+        source = (HERE / "webview2_runtime_diagnostic.ps1").read_text(encoding="utf-8")
+        assert "registry scan failed for ${root}:" in source
+        assert "${env:ProgramFiles(x86)}" in source
         return True
 
 

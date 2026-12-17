@@ -442,6 +442,24 @@ jobs:
         run: |
           python -c "import os,sys,json; sys.path.insert(0,'qa-system'); import personal_build_engine as m; from pathlib import Path; d=Path(os.environ['BUILD_EVIDENCE']); d.mkdir(parents=True,exist_ok=True); src=Path(os.environ['SOURCE68']); man=m.manifest(src); h=m.aggregate(man); (d/'source68-baseline.json').write_text(json.dumps({'sha256':h,'files':len(man)},indent=2)+chr(10))"
 
+      - name: Parse Personal PowerShell scripts
+        shell: pwsh
+        run: |
+          $scripts = @((Join-Path $env:GITHUB_WORKSPACE 'qa-system/webview2_runtime_diagnostic.ps1'))
+          $failed = $false
+          foreach ($script in $scripts) {
+            $tokens = $null; $parseErrors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$parseErrors)
+            foreach ($problem in $parseErrors) {
+              $line = "File=$script line=$($problem.Extent.StartLineNumber) column=$($problem.Extent.StartColumnNumber) token=$($problem.Extent.Text) message=$($problem.Message)"
+              Write-Host $line
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $line -Encoding utf8
+              $failed = $true
+            }
+          }
+          if ($failed) { throw 'Personal PowerShell parse-check failed; build was not run.' }
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value 'Personal PowerShell parse-check: PASS' -Encoding utf8
+
       - name: Run Personal build engine
         shell: pwsh
         run: |

@@ -30,10 +30,11 @@ param(
   [string]$InstallerPath = "",
   [string]$InstallDir = "",
   [int]$InstallerExitCode = -1,
-  [string]$OutputDir = "$env:GITHUB_WORKSPACE\parity-evidence\personal-build",
+  [string]$OutputDir = "",
   [string]$LogPath = ""
 )
 
+if (-not $OutputDir) { $OutputDir = Join-Path (Join-Path $env:GITHUB_WORKSPACE 'parity-evidence') 'personal-build' }
 $ErrorActionPreference = 'Continue'
 $started = Get-Date
 $logLines = [System.Collections.Generic.List[string]]::new()
@@ -43,6 +44,14 @@ function Log {
   param([string]$Message)
   $logLines.Add($Message)
   Write-Host $Message
+}
+
+function Record-Error {
+  param([string]$Context, $ErrorRecord)
+  $detail = "$Context`n$($ErrorRecord | Format-List * -Force | Out-String)"
+  $errors.Add($detail)
+  Log $detail
+  [Console]::Error.WriteLine($detail)
 }
 
 function Write-Outputs {
@@ -85,6 +94,8 @@ try {
     registry_locations = @()
     executable_paths_checked = @()
     executable_path = $null
+    detection_source = $null
+    filesystem_locations = @()
     file_version = $null
     file_version_info = $null
     authenticode = [ordered]@{ status = $null; signer_subject = $null; signer_not_before = $null }
@@ -116,73 +127,89 @@ try {
     'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients',
     'HKCU:\Software\Microsoft\EdgeUpdate\Clients'
   )
+  $candidates = @()
   foreach ($root in $registryRoots) {
-    $entry = [ordered]@{ path = $root; exists = (Test-Path $root); entries = @() }
-    if ($entry.exists) {
-      try {
-        foreach ($key in Get-ChildItem $root -ErrorAction SilentlyContinue) {
-          $props = Get-ItemProperty $key.PSPath -ErrorAction SilentlyContinue
-          $entry.entries += [ordered]@{
-            name = $props.name; version = $props.pv; install_path = $props.installPath
-          }
+    $entry = [ordered]@{ path = $root; exists = $false; entries = @(); error = $null }
+    try {
+      $entry.exists = Test-Path -LiteralPath $root -ErrorAction Stop
+      if ($entry.exists) {
+        foreach ($key in Get-ChildItem -LiteralPath $root -ErrorAction Stop) {
+          try {
+            $props = Get-ItemProperty -LiteralPath $key.PSPath -ErrorAction Stop
+            $entry.entries += [ordered]@{ name=$props.name; version=$props.pv; install_path=$props.installPath }
+            if ($props.installPath) {
+              $candidates += [ordered]@{ path=(Join-Path $props.installPath 'msedgewebview2.exe'); source='registry' }
+            }
+          } catch { Record-Error "registry key scan failed" $_ }
         }
-      } catch {
-        $errors.Add("registry scan failed for $root: $($_.Exception.Message)")
       }
+    } catch {
+      $entry.error = ($_ | Format-List * -Force | Out-String)
+      Record-Error "registry scan failed for ${root}:" $_
     }
     $report.registry_locations += $entry
     Log "registry: $root exists=$($entry.exists) entries=$($entry.entries.Count)"
   }
 
-  $candidates = @()
-  foreach ($entry in $report.registry_locations) {
-    foreach ($child in $entry.entries) {
-      if ($child.install_path) { $candidates += (Join-Path $child.install_path 'msedgewebview2.exe') }
-    }
-  }
-  foreach ($base in @("$env:ProgramFiles(x86)\Microsoft\EdgeWebView2\Application",
-                       "$env:ProgramFiles\Microsoft\EdgeWebView2\Application",
-                       "$env:LOCALAPPDATA\Microsoft\EdgeWebView2\Application")) {
-    if (Test-Path $base) {
-      foreach ($dir in Get-ChildItem $base -Directory -ErrorAction SilentlyContinue) {
-        $candidates += (Join-Path $dir.FullName 'msedgewebview2.exe')
+  foreach ($parent in @(${env:ProgramFiles(x86)}, $env:ProgramFiles, $env:LOCALAPPDATA)) {
+    if (-not $parent) { continue }
+    $base = $null
+    try {
+      $base = Join-Path (Join-Path (Join-Path $parent 'Microsoft') 'EdgeWebView2') 'Application'
+      $exists = Test-Path -LiteralPath $base -ErrorAction Stop
+      $report.filesystem_locations += [ordered]@{ path=$base; exists=$exists; error=$null }
+      if ($exists) {
+        foreach ($dir in Get-ChildItem -LiteralPath $base -Directory -ErrorAction Stop) {
+          $candidates += [ordered]@{ path=(Join-Path $dir.FullName 'msedgewebview2.exe'); source='filesystem' }
+        }
       }
+    } catch {
+      $detail = ($_ | Format-List * -Force | Out-String)
+      $report.filesystem_locations += [ordered]@{ path=$base; exists=$null; error=$detail }
+      Record-Error "filesystem scan failed for $base" $_
     }
   }
   if ($InstallDir) {
-    $candidates += (Join-Path $InstallDir 'msedgewebview2.exe')
-    $candidates += (Join-Path $InstallDir 'resources\msedgewebview2.exe')
+    $candidates += [ordered]@{ path=(Join-Path $InstallDir 'msedgewebview2.exe'); source='filesystem' }
+    $candidates += [ordered]@{ path=(Join-Path (Join-Path $InstallDir 'resources') 'msedgewebview2.exe'); source='filesystem' }
   }
   $seen = @{}
   foreach ($candidate in $candidates) {
-    if (-not $candidate) { continue }
-    if ($seen.ContainsKey($candidate)) { continue }
-    $seen[$candidate] = $true
-    $exists = Test-Path $candidate
-    $report.executable_paths_checked += [ordered]@{ path = $candidate; exists = $exists }
-    Log "executable candidate: $candidate exists=$exists"
-    if ($exists -and -not $report.executable_path) { $report.executable_path = $candidate }
-  }
-
-  if ($report.executable_path) {
-    $item = Get-Item $report.executable_path -ErrorAction SilentlyContinue
-    if ($item) {
-      $report.file_version = $item.VersionInfo.FileVersion
-      $report.file_version_info = $item.VersionInfo.ProductVersion
-      try {
-        $sig = Get-AuthenticodeSignature $report.executable_path -ErrorAction Stop
-        $report.authenticode.status = [string]$sig.Status
-        $report.authenticode.signer_subject = [string]$sig.SignerCertificate.Subject
-        $report.authenticode.signer_not_before = [string]$sig.SignerCertificate.NotBefore
-      } catch {
-        $errors.Add("Authenticode check failed: $($_.Exception.Message)")
+    $candidatePath = $candidate.path
+    if (-not $candidatePath -or $seen.ContainsKey($candidatePath)) { continue }
+    $seen[$candidatePath] = $true
+    try {
+      $exists = Test-Path -LiteralPath $candidatePath -PathType Leaf -ErrorAction Stop
+      $valid = $false
+      if ($exists) {
+        $item = Get-Item -LiteralPath $candidatePath -ErrorAction Stop
+        $sig = Get-AuthenticodeSignature -LiteralPath $candidatePath -ErrorAction Stop
+        $valid = [bool]($item.VersionInfo.FileVersion -and $sig.Status -eq 'Valid' -and
+                        $sig.SignerCertificate.Subject -match 'Microsoft')
+        if ($valid -and -not $report.executable_path) {
+          $report.executable_path = $candidatePath
+          $report.detection_source = $candidate.source
+          $report.file_version = $item.VersionInfo.FileVersion
+          $report.file_version_info = $item.VersionInfo.ProductVersion
+          $report.authenticode.status = [string]$sig.Status
+          $report.authenticode.signer_subject = [string]$sig.SignerCertificate.Subject
+          $report.authenticode.signer_not_before = [string]$sig.SignerCertificate.NotBefore
+        }
       }
-      Log "WebView2 executable: $($report.executable_path)"
-      Log "file version: $($report.file_version) | product version: $($report.file_version_info)"
-      Log "Authenticode: $($report.authenticode.status) ($($report.authenticode.signer_subject))"
+      $report.executable_paths_checked += [ordered]@{ path=$candidatePath; exists=$exists; valid=$valid; source=$candidate.source; error=$null }
+      Log "executable candidate: $candidatePath exists=$exists valid=$valid"
+    } catch {
+      $detail = ($_ | Format-List * -Force | Out-String)
+      $report.executable_paths_checked += [ordered]@{ path=$candidatePath; exists=$null; valid=$false; source=$candidate.source; error=$detail }
+      Record-Error "executable check failed for $candidatePath" $_
     }
+  }
+  if ($report.executable_path) {
+    Log "WebView2 executable: $($report.executable_path)"
+    Log "file version: $($report.file_version) | product version: $($report.file_version_info)"
+    Log "Authenticode: $($report.authenticode.status) ($($report.authenticode.signer_subject))"
   } else {
-    Log "no msedgewebview2.exe was found"
+    Log "no valid Microsoft-signed msedgewebview2.exe was found"
   }
 
   try {
@@ -193,7 +220,7 @@ try {
     })
     Log "related processes: $($report.related_processes.Count)"
   } catch {
-    $errors.Add("process scan failed: $($_.Exception.Message)")
+    Record-Error "process scan failed" $_
   }
 
   try {
@@ -207,7 +234,7 @@ try {
     $report.port_9222_listening = $connected
     Log "127.0.0.1:9222 listening: $connected"
   } catch {
-    $errors.Add("port probe failed: $($_.Exception.Message)")
+    Record-Error "port probe failed" $_
   }
 
   $report.duration_seconds = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
@@ -218,10 +245,7 @@ try {
   exit 1
 } catch {
   $message = $_.Exception.Message
-  $stack = $_.ScriptStackTrace
-  Log "FATAL: $message"
-  if ($stack) { Log $stack }
-  $errors.Add("fatal: $message")
+  Record-Error "fatal" $_
   if (-not (Test-Path $OutputDir)) { New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null }
   $failed = [ordered]@{
     captured_at_utc = $started.ToUniversalTime().ToString('o')
@@ -231,7 +255,7 @@ try {
     installer = [ordered]@{ path = $InstallerPath; exit_code = $InstallerExitCode }
     install_dir = $InstallDir
     executable_path = $null
-    errors = @($errors + $message)
+    errors = @($errors)
     duration_seconds = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
   }
   $failed | ConvertTo-Json -Depth 6 | Set-Content (Join-Path $OutputDir 'webview2-runtime.json') -Encoding utf8
