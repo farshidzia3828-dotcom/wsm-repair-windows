@@ -171,6 +171,18 @@ vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),ctx);const e=ctx.wind
                 self.assertFalse(next(x for x in report['checks'] if x['id']==check)['passed'])
                 self.assertFalse(report['passed'])
 
+    def test_integrity_report_identifies_the_changed_file(self):
+        with tempfile.TemporaryDirectory(prefix='wsm-hash-report-') as folder:
+            copy=Path(folder)/'copy';shutil.copytree(self.copy,copy)
+            name='src-tauri/Cargo.toml';path=copy/name;path.write_bytes(path.read_bytes()+b'\\n# test-only change\\n')
+            report=target.audit_experimental_overlay(copy,self.result['audited_hashes'])
+            record=next(x for x in report['checks'] if x['id']=='file_integrity:'+name)
+            self.assertFalse(record['passed'])
+            self.assertEqual(record['evidence']['expected_sha256'],self.result['audited_hashes'][name])
+            self.assertEqual(record['evidence']['actual_sha256'],hashlib.sha256(path.read_bytes()).hexdigest())
+            self.assertNotEqual(record['evidence']['actual_sha256'],record['evidence']['expected_sha256'])
+            self.assertFalse(report['passed'])
+
     def test_packaging_roots_cannot_be_redirected(self):
         with tempfile.TemporaryDirectory(prefix='wsm-package-scope-') as folder:
             copy=Path(folder)/'copy';shutil.copytree(self.copy,copy)
@@ -207,6 +219,28 @@ vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),ctx);const e=ctx.wind
                 self.assertEqual(engine.state_prepare_config()['status'],build_engine.PASS)
                 target.verify_experimental_overlay(self.copy,self.result['audited_hashes'])
         finally:path.write_bytes(old)
+
+    def test_real_tauri_cli_preserves_audited_manifest(self):
+        modules=os.environ.get('WSM_PROJECT_TAURI_NODE_MODULES')
+        if not modules:self.skipTest('actual project Tauri CLI dependencies not supplied')
+        with tempfile.TemporaryDirectory(prefix='wsm-tauri-normalize-') as folder:
+            copy=Path(folder)/'copy';shutil.copytree(self.copy,copy)
+            shutil.copytree(modules,copy/'node_modules')
+            cargo=copy/'src-tauri/Cargo.toml';original=cargo.read_bytes()
+            self.assertIn(b'tauri-build = { version = "2", features = [] }',original)
+            self.assertIn(b'tauri = { version = "2", features = [] }',original)
+            node=shutil.which('node');self.assertIsNotNone(node)
+            env=dict(os.environ,PATH='') # prohibit invoking Cargo or a real build
+            for content in (original,original.replace(b'\n',b'\r\n')):
+                cargo.write_bytes(content)
+                hashes=dict(self.result['audited_hashes'])
+                hashes['src-tauri/Cargo.toml']=hashlib.sha256(content).hexdigest()
+                result=subprocess.run([node,str(copy/'node_modules/@tauri-apps/cli/tauri.js'),'build','--no-bundle'],
+                                      cwd=copy,env=env,capture_output=True,text=True,timeout=30)
+                self.assertNotEqual(result.returncode,0,'this is not a real build')
+                self.assertIn('cargo metadata',result.stderr.lower())
+                self.assertEqual(cargo.read_bytes(),content,'Tauri CLI rewrote the audited manifest')
+                target.verify_experimental_overlay(copy,hashes)
 
     def test_connection_installer_name_and_hash(self):
         with tempfile.TemporaryDirectory(prefix='wsm-installer-name-') as folder:

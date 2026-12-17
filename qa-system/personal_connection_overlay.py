@@ -42,6 +42,11 @@ def overlay(copy: Path, node_modules: Path):
     cargo_path = copy/'src-tauri/Cargo.toml'
     cargo = replace_once(cargo_path.read_text(encoding='utf-8'), 'tauri-plugin-http = "2"',
       'tauri-plugin-http = { version = "=2.10.0", default-features = false, features = ["rustls-tls", "http2", "charset", "system-proxy"] }')
+    # Tauri CLI normalizes its managed feature lists before invoking Cargo.
+    # Normalize the isolated manifest before hashing it, rather than allowing
+    # the build tool to mutate an already-audited input later.
+    cargo = replace_once(cargo, 'tauri-build = { version = "2" }', 'tauri-build = { version = "2", features = [] }')
+    cargo = replace_once(cargo, 'tauri = { version = "2" }', 'tauri = { version = "2", features = [] }')
     path = copy/'wsm-app/dist/connect.html'
     original = path.read_text(encoding='utf-8')
     html = replace_once(original, '  <script>\n    (function () {',
@@ -244,6 +249,19 @@ def audit_experimental_overlay(copy: Path, expected_hashes):
         current = prep.manifest(PROTECTED)
         return len(current) == 567 and prep.aggregate(current) == EXPECTED
     check('audited_file_integrity','overlay manifest',hashes)
+    # Report every audited input separately so a build-time change can be
+    # diagnosed without weakening the comparison or exposing file contents.
+    for name in AUDITED_FILES:
+        observed = {}
+        def compare_file(name=name):
+            expected = expected_hashes.get(name) if isinstance(expected_hashes,dict) else None
+            if not isinstance(expected,str) or re.fullmatch(r'[0-9a-f]{64}',expected) is None:
+                return False
+            observed['expected_sha256'] = expected
+            observed['actual_sha256'] = hashlib.sha256(path(name).read_bytes()).hexdigest()
+            return observed['actual_sha256'] == expected
+        check('file_integrity:' + name, name, compare_file)
+        checks[-1]['evidence'].update(observed)
     bundle_name = 'wsm-app/dist/personal-connection-bundle.js'
     page_name = 'wsm-app/dist/connect.html'
     def bundle_section(start, end):
