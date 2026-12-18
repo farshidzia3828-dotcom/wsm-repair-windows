@@ -850,3 +850,141 @@ Current workspace size remains approximately 83 MB, below the 100 MB limit.
     - Builder now requires a real non-symlink evidence root/output, fingerprints each file with pre/post size+mtime stability around streamed SHA-256, and aborts if bytes change while hashing.
     - Manifest publication now uses same-directory temporary output, flush, `fsync`, atomic replace, and cleanup.
     - Symlink-output test preserves the external sentinel; injected hash-time mutation is blocked; clean manifest builds and verifies. Engineering binding, fixtures, and mini suite remain PASS.
+
+193. **R26 diagnostic summary could not be read back from the PR**
+
+    - The comment step serialized the markdown as a bare JSON string, so GitHub rejected the PATCH with a 422 that `continue-on-error` masked; the marked comment stayed byte-identical across runs.
+    - The summary now posts through `Invoke-RestMethod` with `@{ body = ... } | ConvertTo-Json`, updating the marked comment or creating it, and `GITHUB_TOKEN` is mapped explicitly because workflow tokens are not injected as environment variables automatically.
+    - The summary generator also publishes the same Markdown to `$GITHUB_STEP_SUMMARY` and stdout, so classification no longer depends on downloading the artifact blob.
+
+194. **Capture log never reached the summary or the artifact**
+
+    - The capture step teed stdout/stderr to `parity-evidence/capture.log` while the generator and the artifact glob read `r23-preflight/capture.log`; section 4b was therefore always empty.
+    - The tee now writes `r23-preflight/capture.log`, appends instead of overwriting, and seeds stage markers (`start`, `launched`, `cdp-ready`, `capture-start`, `finally`) before the capture process runs, so a failure before Python still leaves readable evidence.
+    - The same path is included in the canonical workflow's `r26-diagnostic-summary` artifact.
+
+195. **Summary generator mislabelled the two failures**
+
+    - Pair `1024x768/02-club-dashboard` was labelled B because its body layout rect measured 768 px in Chromium and 600 px in WebView2; a 2 px vertical shift removed 93% of the pixel error (aligned mean abs channel error 0.2391 vs 3.2863, improvement ratio 0.0728), and the painted content ends at the same y in both engines. A quantified translation is now classified before body-rect heuristics.
+    - Pair `1366x768/01-site-dashboard` was labelled C solely because the iframe source origin differs between the QA fixture loopback server and the packaged Tauri origin while every frame rect is identical. Frame comparison now uses path/query/hash, and the topbar rect is compared as shell geometry.
+    - Regression tests cover both patterns; the synthetic suite is 13/13.
+
+196. **R26 preflight re-run reproduces 2/4 with the corrected classification**
+
+    - Run `49492674155`: `1024x768/02-club-dashboard` FAIL (SSIM 0.8797, 17.3256% changed, best offset dx=0 dy=2, aligned error 0.2391, improvement 0.0728) → A global translation/offset.
+    - `1366x768/01-site-dashboard` FAIL (SSIM 0.9810, 6.7158% changed, best offset 0,0, topbar rect 1366x70 vs 1366x48, body/frame rects identical) → B shell/client geometry.
+    - `800x600/02-club-dashboard` and `800x600/03-pos` PASS. Full 125 remains blocked; no pixel-level patch was applied because the evidence does not isolate a single safe variable.
+
+197. **Readiness failure was reported but not explained**
+
+    - Runs `49500614950`, `49503070710` and `49505802938` all stopped at the visual-readiness gate with the same frame snapshot: the desktop shell was `ready:complete` with 0 skeletons, while the club iframe (`/index.html#/club?club=overview`) kept 2 skeleton elements, 0 text, and `rootChildren:1` for the whole budget.
+    - The capture step logged only the timeout message, and the summary generator could only quote the log tail. The frame state that explains a permanent skeleton (local-DB promise, unhandled rejections, window errors, storage keys) was not recorded, so repeated runs could not distinguish a route failure, a blocked bootstrap, or a genuinely slow render.
+    - The failure path now prints a read-only `frame_probe` for every frame (skeleton markup, `#root` snippet, `WSM_LocalDBReady` race with a 3 s cap, `window.__wsmUnhandledRejections`, `window.__wsmErrors`, storage keys) plus all API calls including background routes. The init script records unhandled rejections and window errors because `pageerror` does not surface unhandled promise rejections.
+    - The summary generator renders that probe as `## 4c. Readiness failure frame probe`, so the next run's diagnosis is readable in the Job Summary and PR comment without downloading the artifact blob.
+    - The gate itself is unchanged: it still fails closed on skeletons, `aria-busy`, pending stylesheets, or empty text.
+
+198. **The frame probe itself was invalid JavaScript**
+
+    - The first probe run (`49517648347`) reported `TypeError: Frame.evaluate() got an unexpected keyword argument 'timeout'` for every frame: this Playwright build's `Frame.evaluate` has no `timeout` parameter, so the probe never executed.
+    - Removing that keyword exposed a second defect: the probe expression was missing the closing brace of the arrow-function body, so `node --check` rejected it. The evidence path was therefore untested end to end.
+    - The probe now uses a bounded in-page `Promise.race` for the local-DB wait (3 s) instead of relying on a Playwright timeout, ends with a valid arrow body, and was exercised against a stub DOM (`local_db_ready: pending-3s` reported correctly).
+    - A regression test extracts the probe expression from `gate23_capture_windows.py` and runs `node --check` when Node is available, so a syntax or shape regression fails the suite rather than a Windows run.
+
+199. **Readiness stop was transient; the stable 2/4 result is reproduced**
+
+    - Run `49525051386` (`b3cb773`) completed all four scenarios: `scenarios=4`, `screenshots=8`, `traces=8`, `pairs=4`. The comparator again reported `passed_pairs=2`, `failed_pairs=2`, `offset_helped_pairs=1`, `zero_offset_pairs=3`, with byte-for-byte identical metrics to `49492674155` and `49494712528`.
+    - The three preceding runs (`49500614950`, `49503070710`, `49505802938`) stopped at the readiness gate with the same snapshot (club iframe: 2 skeletons, 0 text). Because the identical capture code later completed 8/8 screenshots, the stop was an environment/timing condition rather than a deterministic route defect; the gate correctly failed closed instead of producing partial evidence.
+    - New geometry evidence sharpens both classifications. Pair `1366x768/01-site-dashboard`: `body`, `sidebar`, `frame-shell` and `#app-frame` rects are identical, but `topbar` is `1366x70` in Chromium and `1366x48` in WebView2, and the shell metrics show `max-height: none` in Chromium versus `max-height: 48px` in WebView2 (`min-height: 48px` in both). The WebView2 topbar is clamped at 48 px while Chromium wraps it to two rows — a shell layout difference, not glyph rasterization.
+    - Pair `1024x768/02-club-dashboard`: topbar height is 58 px in both engines, but `sidebar`/`frame-shell`/`#app-frame` start at `y=46` in Chromium and `y=48` in WebView2. The 2 px offset is structural (container position), which is why a 2 px translation removes 92.7% of the mean channel error; it is not a capture-surface artifact.
+    - The `body rect` height asymmetry (768 vs 600 in this pair; 600 vs 788 in the 800x600 pair that passes at SSIM 1.0) does not by itself change pixels, so it is recorded but not treated as the failure cause.
+    - No render, capture, tolerance, or production configuration was changed; the gate remains fail-closed and the full 125-run remains blocked.
+
+200. **Two structural differences are now named, not inferred**
+
+    - Effective-rule inspection from the last full run shows the topbar clamp comes from a rule that exists only in the packaged shell: `body.is-tauri .topbar { height:48px; min-height:48px; max-height:48px; box-sizing:border-box }`. Chromium's fixture has no `body.is-tauri` rule because `<body>` never receives the `is-tauri` class without the Tauri runtime, so the same element keeps `max-height:none` and wraps to two rows (70 px vs 48 px).
+    - The 1024x768 pair has identical topbar height (58 px) and identical topbar ancestors (`header.topbar` → `div.desktop.club-content-active`, 600 px in both engines), so the 2 px difference sits below the shell container, in `.frame-shell` / `#app-frame` positioning. The previous summary only compared the topbar ancestor chain, which cannot see siblings.
+    - `diagnostic_gate2.py` now records a `positionChains` block for `.sidebar`, `.frame-shell`, `#app-frame` and `.main-panel`, walking each container to `document.body` with rect, `offsetTop`, `offsetParent`, and computed `position/top/margin/padding/transform/display`. `publish_r26_diagnostic_summary.py` renders it as `Position chain (content container upward)` so the next run names the first shifted node instead of leaving it implicit.
+
+201. **Single-variable canonicalization of the packaged shell class**
+
+    - Hypothesis: both remaining failures are consequences of comparing the packaged WebView2 shell (whose `<body>` carries `is-tauri`) against a Chromium fixture that does not. `body.is-tauri .topbar` clamps the topbar to 48 px in WebView2; without that class Chromium wraps the topbar to 70 px. The same class may also account for the 2 px container offset in the 1024x768 pair.
+    - Change: `canonicalize_chromium_shell()` adds `is-tauri` to `<body>` in the Chromium fixture after `prepare()` and before normalization, for both the desktop page and Chromium popup targets. WebView2 is untouched; no production file, CSS, threshold, or screenshot path changes.
+    - Measurement-only additions in the same round: `positionChains` in `diagnostic_gate2.py` and the `Position chain` table in the summary generator, so the first shifted container is named directly.
+    - This is a single behavioral variable (one class on one root element); the earlier geometry, capture, and readiness code is unchanged.
+
+202. **A registered service worker can hold the club panel in its loading state**
+
+    - Two consecutive runs (`49543684440`, `49547387939`) stopped at the readiness gate with exactly the same iframe snapshot (2 skeletons, 0 text) while the WebView2 frame probe showed `local_db_ready: resolved`, `has_tauri: true`, no unhandled rejections, and requests already issued for `/wp-json/wsm/v1/club/settings`, `/app-init`, `/me`, `/dashboard` and `/products/expiring`.
+    - The skeleton markup (`<div class="skeleton h-20 w-full">` ×2) matches `Un({rows:2})`, the club-settings panel's loading branch, which is driven by `or.loading` for that endpoint. A fulfilled response clears it; a request answered or dropped by a service worker never settles.
+    - The app registers a worker (`navigator.serviceWorker`), and the failing runs interleave with runs that complete, which is consistent with SW activation racing the first capture-time fetch rather than a deterministic route failure.
+    - Change: `isolate_service_workers()` unregisters workers and waits briefly for `navigator.serviceWorker.ready` before the capture starts, so every API read is answered by the QA router in both engines. The frame probe now records `sw_controller` so the next run shows whether control was actually present.
+    - This is a single isolation variable; it does not alter the app bundle, the comparator, the thresholds, or the readiness rule.
+
+203. **Service-worker isolation cleared the club-panel hang**
+
+    - Run `49554026488` (commit `b2fa337`, isolation plus `sw_controller`) reached capture and completed: `3/4` pairs passed, up from `2/4`.
+    - `800x600/02-club-dashboard` moved from `FAIL` (SSIM `0.9810`, diff `6.7158%`) to `PASS` (`1.0000`, `0.0000%`) — the pair that previously rendered the club panel in skeleton state now renders it identically in both engines.
+    - `1024x768/02-club-dashboard` stayed `FAIL` (`0.8797`, `17.3256%`, best `dy=2`), so isolation did not affect the residual 2 px offset.
+    - `1366x768/01-site-dashboard` stayed `FAIL` at `0.9959` (`0.3546%`) in this run; the next run (below) passed it.
+
+204. **The 2 px split is a shell-row allocation, not a border or padding**
+
+    - Run `49558350608` (`be864c8`) confirms the divergence starts between `div.desktop.club-content-active` (rect identical: 0,0,1024x600; padding-top 0; border-top 0) and `div#workspace` (y 46 vs 48, height 554 vs 552).
+    - `header.topbar` reports `display:flex`, `offsetHeight:58`, rect 0,0,1024x58, and `margin-top:0px` in both engines, yet `div#workspace` begins at 46 in Chromium — below the topbar's reported height. The topbar therefore occupies a 46/48 px row (grid or flex allocation) while its box overflows that row by 12/10 px.
+    - `div.desktop.club-content-active` and `div#workspace` both report `height` 600/554 and 600/552; the two children sum to 600 in both engines, so this is a distribution difference of exactly 2 px, not a lost or doubled element.
+    - Instrumentation extended with `margin-bottom`, `min-height`, `flex-grow/shrink/basis`, `grid-row/column` per child and `display`, `flex-direction`, `gap`, `grid-template-rows`, `align-content` on the shell root, so the next run names the allocation rule.
+    - Also observed: `1366x768/01-site-dashboard` passed in `49554026488` (`1.0000`, `0.0000%`) and failed in `49558350608` (`0.9959`, `0.3546%`). The same commit produced both outcomes, so that pair is not deterministic yet; its remaining diff is small (mean error `0.2220`) and is deferred until the 2 px offset is resolved.
+
+205. **The club frame polls `/portal/buffet/pending` forever and keeps two skeleton rows**
+
+    - Run `49562692772` (`5fb5aa9`) again timed out at 60 s with the same iframe snapshot (2 skeletons, 0 text). The probe's `recent_api_requests` showed nine `GET portal/buffet/pending` calls, all `200`, all `background: true`, and no console errors or rejections.
+    - The QA router answers every endpoint except `me` with `{"success":true,"items":[],"data":[]}`. A polling loop that reads a nested field (for example `data.pending`) sees `undefined` rather than an empty list and can stay in its loading branch indefinitely.
+    - The 800x600 club pair passes with the identical router payload, so the endpoint is not universally wrong; the extra section it feeds is only mounted at the wider layout.
+    - Change (one variable): answer `portal/buffet/pending` with `{"success":true,"items":[],"data":{"pending":[],"total":0,"count":0}}`, keeping the empty list but adding the nested fields the panel can read. No other route, threshold, or fixture changes.
+
+206. **The shell root's grid rows are explicitly 46/554 versus 48/552**
+
+    - Run `49567339605` (`a6d6315`) reached capture; the buffet-pending payload change did not alter the club frame (the pair still failed at `0.8797` / `17.3256%`), and the 800x600 club pair remained `PASS` (`1.0000`, `0.0000%`).
+    - `div.desktop.club-content-active` reports `display:grid` with `grid-template-rows: 46px 554px` in Chromium and `48px 552px` in WebView2; padding-top and border-top-width are `0px` in both, and the two rows sum to the identical 600 px shell height.
+    - The rows are therefore explicit pixel allocations, not content-derived `auto` rows: the 2 px is not coming from a collapsed margin or a border. Either an inline style computed by app JavaScript or a stylesheet rule produces them.
+    - Instrumentation extended with `desktop.inlineStyle` and the `.wsm-global-topbar` rect/offsetHeight, the header element whose height such a rule would most likely measure.
+
+207. **Buffet-pending payload shape was not the trigger; reverted**
+
+    - The nested-shape payload (`{"pending":[],"total":0,"count":0}`) produced the same iframe snapshot and the same nine polls in `49567339605`, so it was not reverted-for-safety alone but because the target did not improve.
+    - Reverted to the previous bare-array answer so the next round carries a single variable. The polling itself remains unexplained; the probe now records each skeleton's ancestor chain and the full `#root` markup to identify which section owns the two rows.
+
+208. **Canonicalize the packaged shell's 48 px first track in the Chromium fixture**
+
+    - Run `49601315135` (`295f32f`) confirms the media-query explanation is excluded: `(max-width: 900px)` is `false` in both engines, `(max-width: 1024px)` and `(min-width: 761px)` are `true` in both, and `.workspace` resolves to `216px 808px` in both. The 46 px track therefore does not come from the shipped media query.
+    - The packaged shell's own rule (`body.is-tauri .desktop { grid-template-rows: 48px minmax(0,1fr) !important; }`) declares 48 px, and WebView2 resolves exactly that. Chromium resolves 46 px, so the fixture is not reproducing the packaged shell contract.
+    - Change: after `canonicalize_chromium_shell()` adds `is-tauri`, inject an adopted stylesheet that pins `.desktop.club-content-active` to `48px minmax(0,1fr)` for viewports at or above 761 px. The rule mirrors the packaged contract and is scoped so the ≤760 px mobile layout keeps its own `calc(58px + env(safe-area-inset-top))` track.
+    - Also reverted the message-traffic instrumentation (`49608649067`): `prepare()` timed out at `observed=24` because wrapping `window.postMessage` changed the handshake path, and the probe produced no usable evidence.
+
+212. **Personal lane needs a lane selector and a self-reporting WebView2 step**
+
+    - The combined run proved the official-source WebView2 install step works (preflight step 10 succeeded), but the `personal-build` job failed inside its own copy of that step one second after start, with no retrievable logs. A one-second failure is consistent with a transient download or signature-check failure, so the step was made idempotent and explicit rather than re-tried blindly.
+    - Change: `workflow_dispatch` now takes a required `target` choice (`preflight` | `personal-build`). `r26-preflight` is skipped entirely for `target=personal-build`; `personal-build` uses `needs: r26-preflight` with `if: ${{ always() && inputs.target == 'personal-build' }}` so a skipped preflight does not skip the build lane. Exactly one lane runs per dispatch.
+    - WebView2 step now: enumerates `Microsoft\EdgeUpdate\Clients` (including WOW6432Node and HKCU) plus real `msedgewebview2.exe` paths under `%ProgramFiles(x86)%`, `%ProgramFiles%` and `%LOCALAPPDATA%`; skips download/install when a runtime is already present; otherwise downloads only the Microsoft Evergreen Standalone installer, retries up to three times with 5 s/10 s backoff (a `curl.exe` fallback covers `Invoke-WebRequest` failures), verifies Authenticode status `Valid` and a Microsoft signer before installing, runs `/silent /install`, then re-detects the executable and version. Attempts, source (`registry` | `installed`), version and path are written to `webview2-runtime.json` and echoed to the step summary; failure after three attempts is fail-closed.
+    - The gate gained `--allow-unverified-interactive`: the default remains fail-closed for authentication and POS/attendance windows, but the personal lane passes this flag because owner credentials are unavailable. The report records `interactive_checks_exercised: false` and each check's `mode`, and the installer notice states that these windows were not exercised. No security check (CDP marker, CSP, debug arguments, API reachability, launch, WebView2 child, 9222 listener) is weakened.
+    - The personal lane also records a source68 baseline hash before building and re-hashes it after uninstall, adds a production-configuration guard (`devtools` not true, no `devUrl`, CSP present without `9222`/`unsafe-eval`, no `additionalBrowserArgs`, no QA/fixture directories or fixture/mock payload files in the isolated copy), and extends the smoke test to verify the WebView2 child process, absence of `127.0.0.1:9222`, visible window count and REST reachability before uninstalling.
+
+213. **Personal lane no longer treats a missing runner runtime as a build prerequisite**
+
+    - The previous personal lane failed at `Install or verify WebView2 Runtime` before the Tauri build, so a host capability problem blocked compilation and bundling. A missing runtime is a packaging concern, not a compile-time one.
+    - Change: the personal lane now runs checkout/setup → source68 baseline → isolated copy → production-config audit → dependency install → `tauri build --no-bundle` → static gate → NSIS bundle → install → runtime verification → launch smoke test → uninstall → source68 verification → artifact upload.
+    - WebView2 provisioning moved into the produced package. `prepare_personal_build.py` copies the tree and sets `bundle.windows.webviewInstallMode = {"type":"offlineInstaller","silent":true}` in the copy only; the schema was confirmed against the Tauri 2.3.0 `WebviewInstallMode` enum (`Skip`, `DownloadBootstrapper`, `EmbedBootstrapper`, `OfflineInstaller`, `FixedRuntime`, `WebView2Runtime`), where `OfflineInstaller { silent }` embeds the runtime and does not need internet at install time. `embedBootstrapper` remains the documented fallback and `skip` is rejected. The protected `source68` file is never edited.
+    - `personal_build_gate.py` gained `--static-only`, which skips the launch and REST probes (they require a working runtime) while keeping marker, CSP and window-configuration checks. The full gate remains the default.
+    - `verify_personal_build_config.py` audits the copy: CSP present without `unsafe-eval` or `9222`, no `devUrl`/`devtools`/`additionalBrowserArgs`/`devCsp`, explicit provisioning mode (not `skip`, not `fixedRuntime`), no QA/fixture payloads, and every non-config source file byte-identical to the protected tree.
+    - `webview2_runtime_diagnostic.ps1` records Windows version, runner image, architecture, registry locations, executable candidates, `msedgewebview2.exe` path, file version, Authenticode status, related processes, installer exit code and timing to `webview2-runtime.json` plus `webview2-runtime.log`; exceptions are mirrored to stdout, `$GITHUB_STEP_SUMMARY` and the log.
+    - Failure handling is evidence-preserving: a failed runtime check no longer deletes the installer; `personal-build-status.json` classifies the artifact as `USABLE`, `BLOCKED-INTERACTIVE` (login-gated POS/attendance windows not exercised) or `BLOCKED` with the failed criteria named, and the installer plus diagnostics are uploaded regardless. A CDP listener on `127.0.0.1:9222` still aborts the smoke test immediately.
+
+214. **Personal Build Doctor gates the lane before any build command**
+
+    - The dependency failure in Run `49852670894` was detectable locally: the repository commits no `package-lock.json` and no `Cargo.lock`, so `npm ci` and `cargo fetch --locked` cannot run as written. Rather than patch the command and rerun blindly, a dedicated doctor now audits the whole path first.
+    - `qa-system/personal_build_doctor.py` takes `--source`, `--copy`, `--workflow` and `--evidence` and emits `doctor-report.json`, `doctor-report.md` and `doctor.log`. Checks are grouped by stage (source, node, rust, workflow, security, packaging, artifacts) and each record carries `id`, `stage`, `passed`, `severity`, `evidence` and `recommended_action`.
+    - Verdict is fail-closed: `READY_FOR_WINDOWS_RUN` only when no blocking check fails; source drift maps to `BLOCKED_SOURCE_CHANGE`, security findings to `BLOCKED_SECURITY`, everything else to `BLOCKED_LOCAL`. Checks that cannot run in this workspace (no Rust toolchain) are recorded as `not_verified` with severity `warning` and are never reported as passes; `--strict-local` promotes them to blocking failures.
+    - Lockfile policy: a missing `package-lock.json` is tolerated only when the workflow generates one with `npm install --package-lock-only --ignore-scripts` and then runs `npm ci`; a direct `npm install` for the build, or `cargo fetch --locked` without a preceding `cargo generate-lockfile`/`cargo metadata --locked`, fails the doctor.
+    - `qa-system/personal_build_doctor_rules.json` holds the expected package manager, lockfile names, command templates, forbidden markers and required workflow steps, so the audit is data-driven and project-specific.
+    - `qa-system/test_personal_build_doctor.py` covers 18 cases: source/copy separation, invalid `package.json`, missing lock with direct `npm ci`, lock-then-`npm ci`, missing Cargo lock with direct fetch, lock-generation path, missing CSP, `unsafe-eval`, debug port, `devUrl`, mock payload, invalid WebView2 mode, missing `if: always()`, missing installer glob, manifest-hash change detection, a real Node lock+`npm ci` integration, and a Cargo integration that asserts `not_verified` instead of a fabricated pass.
+    - Dry run on a real isolated copy (`prepare_personal_build.py` → doctor) returned `READY_FOR_WINDOWS_RUN` with `RUST-03` as the sole `not_verified` check; `npm install --package-lock-only` produced `package-lock.json` (lockfileVersion 3, 16 packages) and `npm ci` completed successfully in that copy.

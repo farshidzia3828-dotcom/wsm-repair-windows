@@ -1,0 +1,11 @@
+{
+  "name": "wsm-personal-connection-build-deps",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Build-time dependencies for the experimental isolated Personal overlay",
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0",
+    "@tauri-apps/plugin-http": "2.10.0",
+    "esbuild": "0.25.12"
+  }
+}

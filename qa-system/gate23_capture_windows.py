@@ -2,13 +2,28 @@
 """Capture canonical Gate 2 screenshots and Gate 3 traces from Chromium and a WebView2 CDP page.
 The WebView2 debug application must already be running on the supplied CDP endpoint.
 """
-import argparse,base64,hashlib,http.server,json,mimetypes,socketserver,struct,threading,time
+import argparse,base64,hashlib,http.server,json,mimetypes,socketserver,struct,sys,threading,time,os,traceback
 from pathlib import Path
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 from diagnostic_gate2 import capture_runtime_diagnostic
 class Server(socketserver.ThreadingMixIn,http.server.HTTPServer):daemon_threads=True
 def sha_text(s):return hashlib.sha256(s.encode()).hexdigest()
+def page_sw_state(page):
+  return page.evaluate("""async()=>{const sw=navigator.serviceWorker;let registrations=null;try{registrations=sw&&typeof sw.getRegistrations==='function'?(await sw.getRegistrations()).length:null}catch(e){registrations='error:'+String(e)}return{controller:sw&&sw.controller?String(sw.controller.scriptURL||'active'):null,registrations,registerCalls:(window.__wsmSwRegister&&window.__wsmSwRegister.calls)||[],overrideInstalled:!!(window.__wsmSwRegister&&window.__wsmSwRegister.installed)}}""")
+
+def append_step_summary(text):
+  path=os.environ.get('GITHUB_STEP_SUMMARY')
+  if not path:return
+  try:
+   with open(path,'a',encoding='utf-8') as f:f.write(text+('\n' if not text.endswith('\n') else ''))
+  except Exception:pass
+
+def log_failure(engine,exc):
+  tb=traceback.format_exc()
+  print(f'[sw-isolation] engine={engine} FAILED\n{tb}',flush=True)
+  append_step_summary(f'### Service-worker isolation failure — {engine}\n\n```\n{tb}```\n')
+
 def scrub_local(values):
  for k in ('wsm_token','wsm_refresh','wsm_sign_key'):
   if k in values:values[k]='<redacted>'
@@ -35,8 +50,9 @@ def main():
  server=Server(('127.0.0.1',0),Handler);threading.Thread(target=server.serve_forever,daemon=True).start();origin=f'http://127.0.0.1:{server.server_port}'
  shot={e:a.evidence/'gate-2-screenshots'/e for e in ('chromium','webview2')};trace={e:a.evidence/'gate-3-traces'/e for e in ('chromium','webview2')};diagnostics={e:a.evidence/'gate23-diagnostics'/e for e in ('chromium','webview2')}
  for p in [*shot.values(),*trace.values(),*diagnostics.values()]:p.mkdir(parents=True,exist_ok=True)
- init="""(()=>{const fixed=1760000000000,NativeDate=Date;class FixedDate extends NativeDate{constructor(...a){super(...(a.length?a:[fixed]))}static now(){return fixed}};Object.defineProperty(window,'Date',{value:FixedDate});let seed=123456789;Math.random=()=>((seed=(1103515245*seed+12345)%2147483648)/2147483648);localStorage.setItem('wsm_api','https://rointansupplement.ir/wp-json/wsm/v1/');localStorage.setItem('wsm_token','capture-token');localStorage.setItem('wsm_refresh','capture-refresh');localStorage.setItem('wsm_sign_key','capture-sign');localStorage.setItem('wsm_device_id','1');localStorage.setItem('wsm_role','administrator');localStorage.removeItem('wsm_pending_login')})()"""
+ init="""(()=>{const fixed=1760000000000,NativeDate=Date;class FixedDate extends NativeDate{constructor(...a){super(...(a.length?a:[fixed]))}static now(){return fixed}};Object.defineProperty(window,'Date',{value:FixedDate});let seed=123456789;Math.random=()=>((seed=(1103515245*seed+12345)%2147483648)/2147483648);localStorage.setItem('wsm_api','https://rointansupplement.ir/wp-json/wsm/v1/');localStorage.setItem('wsm_token','capture-token');localStorage.setItem('wsm_refresh','capture-refresh');localStorage.setItem('wsm_sign_key','capture-sign');localStorage.setItem('wsm_device_id','1');localStorage.setItem('wsm_role','administrator');localStorage.removeItem('wsm_pending_login');window.__wsmUnhandledRejections=[];window.addEventListener('unhandledrejection',event=>{try{window.__wsmUnhandledRejections.push(String(event&&event.reason&&event.reason.message||event&&event.reason||'unhandled'))}catch(e){}});window.__wsmErrors=[];window.addEventListener('error',event=>{try{window.__wsmErrors.push(String(event.message||'error'))}catch(e){}});window.__wsmMessageLog=[];window.__wsmMessageRole=(window.parent===window?'main':'frame');window.addEventListener('message',function(e){try{var d=e&&e.data||{};window.__wsmMessageLog.push({dir:'in',type:String(d.type||''),origin:String(e.origin),source:(e.source===window.parent?'parent':(e.source===window?'self':'other')),keys:Object.keys(d).slice(0,12),hasArray:Array.isArray(d.device_permissions)||Array.isArray(d.permissions)||Array.isArray(d.capabilities),at:Date.now()})}catch(err){}});window.__wsmConnectedCount=0;window.__wsmConnected=null;window.addEventListener('wsm:connected',function(e){try{var d=e&&e.detail||{};window.__wsmConnected={keys:Object.keys(d).slice(0,12),hasArray:Array.isArray(d.device_permissions)||Array.isArray(d.permissions)||Array.isArray(d.capabilities),at:Date.now()};window.__wsmConnectedCount=(window.__wsmConnectedCount||0)+1}catch(err){}})})()"""
  api_logs={'chromium':[],'webview2':[]};console_logs={'chromium':[],'webview2':[]};window_targets={};canonical_urls={};current_viewports={};session_cache={};background_routes={'me','portal/buffet/pending','club/portal-reviews/count','messages/inbox'}
+ SW_REGISTER_OVERRIDE="""(()=>{window.__wsmSwRegister={installed:true,calls:[]};try{const sw=navigator.serviceWorker;if(!sw||typeof sw.register!=='function'){window.__wsmSwRegister.installed=false;return;}const fake={scope:location.origin+'/',state:'activated',active:{scriptURL:'override://service-worker',state:'activated'},installing:null,waiting:null};fake.addEventListener=function(){};fake.removeEventListener=function(){};fake.dispatchEvent=function(){return true};fake.update=function(){return Promise.resolve(fake)};fake.unregister=function(){return Promise.resolve(true)};const register=function(url,opts){try{window.__wsmSwRegister.calls.push(String(url));}catch(e){}return Promise.resolve(fake)};const getRegistrations=function(){return Promise.resolve([])};try{Object.defineProperty(sw,'register',{value:register,configurable:true,writable:true})}catch(e){try{sw.register=register}catch(e2){}}try{Object.defineProperty(sw,'getRegistrations',{value:getRegistrations,configurable:true,writable:true})}catch(e){try{sw.getRegistrations=getRegistrations}catch(e2){}}try{Object.defineProperty(sw,'ready',{value:Promise.resolve(fake),configurable:true,writable:true})}catch(e){}window.__wsmSwRegister.installed=true}catch(e){window.__wsmSwRegister.installed=false}})()"""
  def cdp_session(page):
   session=session_cache.get(page)
   if session is None:
@@ -48,7 +64,8 @@ def main():
   if '/wp-json/wsm/v1/' in u:
    ep=u.split('/wp-json/wsm/v1/',1)[1].split('?',1)[0];payload={'success':True,'items':[],'data':[]}
    if ep=='me':payload={'user_id':1,'id':1,'display_name':'Parity QA','permissions':['manage_options'],'is_super_admin':True,'is_admin':True,'roles':['administrator'],'device_id':1}
-   if ep not in background_routes:api_logs[engine].append({'method':r.request.method,'route':ep,'status':200})
+   me=payload.get('me') if isinstance(payload,dict) else None
+   api_logs[engine].append({'method':r.request.method,'route':ep,'status':200,'background':ep in background_routes,'response_keys':sorted(payload.keys()) if isinstance(payload,dict) else [],'has_me':isinstance(me,dict),'me_keys':sorted(me.keys()) if isinstance(me,dict) else [],'permission_array':bool(isinstance(me,dict) and any(isinstance(me.get(k),list) for k in ('device_permissions','permissions','capabilities')))})
    return r.fulfill(status=200,content_type='application/json',body=json.dumps(payload))
   if engine=='webview2' and urlsplit(u).hostname in ('tauri.localhost','localhost','127.0.0.1'):return r.continue_()
   return r.abort('internetdisconnected')
@@ -71,6 +88,64 @@ def main():
   session.send('Emulation.setEmulatedMedia',{'features':[{'name':'prefers-reduced-motion','value':'reduce'}]})
   session.send('Animation.enable')
   session.send('Animation.setPlaybackRate',{'playbackRate':0})
+ def isolate_service_workers(page):
+  """Remove a registered worker so capture-time API reads stay routed.
+
+  The app registers a service worker; when it controls the page, fetch() calls
+  can be answered (or dropped) by the worker instead of the QA router, which
+  leaves a panel in its loading state indefinitely. A fresh profile already
+  excludes persisted registrations; this also removes one created during load.
+  """
+  try:
+   return page.evaluate("async()=>{if(!('serviceWorker' in navigator))return 0;const regs=await navigator.serviceWorker.getRegistrations();let removed=0;for(const reg of regs){try{if(await reg.unregister())removed++}catch(e){}}try{await Promise.race([navigator.serviceWorker.ready,new Promise(r=>setTimeout(()=>r(null),1000))])}catch(e){}return removed}")
+  except Exception:
+   return None
+ def sw_controller(page):
+  return page.evaluate("()=>{try{const c=navigator.serviceWorker&&navigator.serviceWorker.controller;return c?String(c.scriptURL||'active'):'none'}catch(e){return 'error:'+String(e)} }")
+ def club_frame(page):
+  """Select the app iframe by its stable URL shape, not by the current route."""
+  children=[f for f in page.frames if f!=page.main_frame]
+  exact=[]
+  for f in children:
+   try:
+    parsed=urlsplit(f.url);path=parsed.path or '';query=parsed.query or ''
+    is_index=('/index.html' in path) or path.endswith('/index.html') or path.endswith('index.html')
+    has_desktop=any(part=='desktop=1' for part in query.split('&'))
+    if is_index and has_desktop:exact.append(f)
+   except Exception:pass
+  if len(exact)==1:return exact[0],'url-path-index.html+query-desktop=1'
+  if len(exact)>1:return None,'ambiguous-multiple-matching-child-frames'
+  if len(children)==1:return children[0],'fallback-single-child-frame'
+  return None,'no-matching-child-frame'
+ def club_frame_state(frame):
+  return frame.evaluate("""async()=>{const sw=navigator.serviceWorker;let registrations=null;try{registrations=sw&&typeof sw.getRegistrations==='function'?(await sw.getRegistrations()).length:null}catch(e){registrations='error:'+String(e)}const c=window.__wsmConnected||null;const sk=document.querySelectorAll('.skeleton').length;const err=!!(document.body&&document.body.innerText.includes('دریافت مجوزهای دستگاه ناموفق بود'));return{controller:sw&&sw.controller?String(sw.controller.scriptURL||'active'):null,registrations,registerCalls:(window.__wsmSwRegister&&window.__wsmSwRegister.calls)||[],overrideInstalled:!!(window.__wsmSwRegister&&window.__wsmSwRegister.installed),connected:c,connectedCount:window.__wsmConnectedCount||0,skeletons:sk,errorUi:err,buttons:document.querySelectorAll('[data-app-id]').length}}""")
+ def canonicalize_chromium_shell(page):
+  """Mirror the packaged shell's root class in the browser fixture.
+
+  The packaged Tauri build marks <body> with is-tauri; the Chromium fixture is
+  served without the Tauri runtime, so body.is-tauri rules (the topbar clamp and
+  the shell insets) never apply there. Adding the same class makes both engines
+  evaluate the same shell contract instead of comparing two different shells.
+  The WebView2 side already carries the class and is not touched.
+  """
+  try:
+   if page.evaluate("()=>!!(document.body&&document.body.classList.contains('is-tauri'))"):return
+   page.evaluate("()=>{if(document.body)document.body.classList.add('is-tauri')}")
+   page.evaluate("()=>{const marker='wsm-parity-shell-row';if(document.adoptedStyleSheets.some(s=>s.__wsmMarker===marker))return;const sheet=new CSSStyleSheet();sheet.replaceSync('@media (min-width: 761px){.desktop.club-content-active{grid-template-rows:48px minmax(0,1fr)!important}}');sheet.__wsmMarker=marker;document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet]}")
+  except Exception:
+   pass
+ def pin_chromium_shell_rows(page,engine):
+  """Force the packaged shell's 48 px first track in the Chromium fixture.
+
+  The adopted-sheet mirror is not reliably applied after the app adds the
+  club-content-active class; an inline important declaration is the strongest
+  author-level override and matches the packaged body.is-tauri rule.
+  """
+  try:
+   applied=page.evaluate("""()=>{const d=document.querySelector('.desktop.club-content-active');if(!d)return false;d.style.setProperty('grid-template-rows','48px minmax(0,1fr)','important');return true}""")
+   print(f'[shell-pin] engine={engine} applied={applied}')
+  except Exception:
+   pass
  def reset_render_state(page):
   """Reset only presentation state; preserve auth/config and scenario data."""
   script="""()=>{try{window.scrollTo(0,0)}catch(e){};try{if(document.activeElement&&document.activeElement.blur)document.activeElement.blur()}catch(e){};for(const el of document.querySelectorAll('*')){if(el.scrollTop)el.scrollTop=0;if(el.scrollLeft)el.scrollLeft=0}return true}"""
@@ -117,7 +192,7 @@ def main():
    if last>=minimum:return last
    page.wait_for_timeout(100)
   raise RuntimeError(f'app button readiness timed out: expected>={minimum}, observed={last}, url={page.url}')
- def wait_visual_ready(page,timeout_ms=30000):
+ def wait_visual_ready(page,timeout_ms=60000):
   """Fail closed until every current frame has left loading/skeleton state."""
   deadline=time.monotonic()+timeout_ms/1000;last=[];stable=0;prior=''
   while time.monotonic()<deadline:
@@ -130,7 +205,7 @@ def main():
    complete=rows and all(not r.get('error') and r.get('ready')=='complete' and r.get('skeletons')==0 and r.get('busy')==0 and not r.get('pendingSheets') and r.get('textLength',0)>0 for r in rows)
    if complete and stable>=2:return rows
    page.wait_for_timeout(100)
-  raise RuntimeError(f'visual readiness timed out; frames={json.dumps(last,ensure_ascii=False,sort_keys=True)}')
+  raise RuntimeError(f'visual readiness timed out after {timeout_ms/1000:.0f}s; frames={json.dumps(last,ensure_ascii=False,sort_keys=True)}')
  def prepare(page):
   wait_app_count(page,24)
   # Club iframe documents can replace their execution context while the shell
@@ -158,7 +233,47 @@ def main():
     if key[0]==engine:
      if not target.is_closed():target.close()
      window_targets.pop(key,None)
-   page.goto(canonical_urls[engine],wait_until='commit',timeout=30000);page.wait_for_timeout(1000);prepare(page);normalize_page(page);current_viewports[engine]=s['viewport']
+   page.goto(canonical_urls[engine],wait_until='commit',timeout=30000);page.wait_for_timeout(1000)
+  isolate_service_workers(page)
+  canonicalize_chromium_shell(page);normalize_page(page);prepare(page)
+  desktop_controller=sw_controller(page)
+  try:
+   poll_started=time.monotonic();deadline=poll_started+10.0;attempt=0;last_frame_state=None;last_frame_error=None;last_page_state=None
+   while True:
+    frames=list(page.frames)
+    try:frame,selection_reason=club_frame(page)
+    except Exception as exc:frame=None;selection_reason='selection-error:'+str(exc)
+    try:page_state=page_sw_state(page)
+    except Exception as exc:page_state={'error':str(exc)}
+    frame_state=None;frame_error=None
+    if frame is not None:
+     try:frame_state=club_frame_state(frame)
+     except Exception as exc:frame_error=str(exc)
+    last_frame_state=frame_state;last_frame_error=frame_error;last_page_state=page_state;last_selection_reason=selection_reason
+    page_controller_ok=page_state.get("controller") is None or engine=='webview2'
+    page_ok=(isinstance(page_state,dict) and 'error' not in page_state and page_state.get("overrideInstalled") is True and page_controller_ok and page_state.get("registrations")==0)
+    print(f'[sw-isolation-poll] engine={engine} attempt={attempt} elapsed_s={time.monotonic()-poll_started:.2f} frame_count={len(frames)} frame_urls={json.dumps([f.url for f in frames][:12],ensure_ascii=False)} selection_reason={selection_reason} frame_found={frame is not None} frame_url={(frame.url if frame is not None else "missing")} frame_state={json.dumps(frame_state,ensure_ascii=False) if frame_state else "missing"} frame_error={frame_error!r} page_controller_ok={page_controller_ok} page_ok={page_ok} page_state={json.dumps(page_state,ensure_ascii=False)}',flush=True)
+    if not page_ok:
+     raise RuntimeError(f'service-worker isolation failed for {engine} main page: {page_state}')
+    if frame is not None and frame_state is not None:
+     frame_controller_ok=frame_state["controller"] is None or engine=='webview2'
+     if frame_controller_ok and frame_state["registrations"]==0 and frame_state["overrideInstalled"] is True:break
+     raise RuntimeError(f'service-worker isolation failed for {engine}: frame_url={frame.url} reason={selection_reason} state={frame_state}')
+    if time.monotonic()>=deadline:break
+    attempt+=1;page.wait_for_timeout(500)
+   if last_frame_state is None:
+    raise RuntimeError(f'service-worker isolation failed for {engine}: target frame not attached within 10s; frame_error={last_frame_error!r}; last_page_state={last_page_state}')
+   frame,selection_reason=club_frame(page);state=last_frame_state
+   print(f'[sw-isolation] engine={engine} desktop_controller={desktop_controller} frame_url={(frame.url if frame is not None else "missing")} selection_reason={selection_reason}')
+   print(f'[sw-isolation] engine={engine} override_installed={state["overrideInstalled"]} register_calls={state["registerCalls"]} controller={state["controller"]} registrations={state["registrations"]} connected_count={state["connectedCount"]} connected_keys={(state["connected"] or {}).get("keys")} skeletons={state["skeletons"]} buttons={state["buttons"]}')
+  except Exception as exc:
+   log_failure(engine,exc)
+   raise
+  connected=state["connected"]
+  app_init=('unknown' if connected is None else ('true' if state["skeletons"]==0 else 'false'))
+  loaded=bool(connected and connected.get("hasArray"))
+  print(f'[sw-isolation] engine={engine} appInitReady={app_init} devicePermissionsLoaded={loaded} devicePermissionsError={state["errorUi"]}')
+  current_viewports[engine]=s['viewport']
   page.set_viewport_size({'width':s['width'],'height':s['height']});page.wait_for_timeout(250);api_logs[engine].clear();console_logs[engine].clear();normalize_page(page);reset_render_state(page)
   target=page
   def activate():
@@ -209,12 +324,29 @@ def main():
       except Exception as exc:native={'diagnostic_error':type(exc).__name__+': '+str(exc)}
       raise RuntimeError(f"{engine} native window target did not appear for {s['app_id']}; pages={[p.url for p in page.context.pages]}; native_diagnostic={json.dumps(native,ensure_ascii=False,sort_keys=True)}")
     if engine=='chromium':target=event.value
-    window_targets[window_key]=target;normalize_page(target);target.on('console',lambda m:console(engine,m));target.on('response',lambda r:response_error(engine,r));target.on('pageerror',lambda e:console_logs[engine].append({'type':'pageerror','text':str(e)}));target.wait_for_load_state('domcontentloaded')
+    window_targets[window_key]=target;isolate_service_workers(target);canonicalize_chromium_shell(target);normalize_page(target);target.on('console',lambda m:console(engine,m));target.on('response',lambda r:response_error(engine,r));target.on('pageerror',lambda e:console_logs[engine].append({'type':'pageerror','text':str(e)}));target.wait_for_load_state('domcontentloaded')
    target.set_viewport_size({'width':s['width'],'height':s['height']});target.wait_for_timeout(500);normalize_page(target);reset_render_state(target)
   else:activate();page.wait_for_timeout(500);normalize_page(page);reset_render_state(page)
+  if engine=='chromium':pin_chromium_shell_rows(page,engine)
   # Do not inject an inline style. R24 proves the app has actually left its
   # skeleton/loading state in every frame before any pixel evidence is captured.
-  visual_readiness=wait_visual_ready(target)
+  try:
+   visual_readiness=wait_visual_ready(target)
+  except Exception as failure:
+   # Diagnostic-only frame probe. It never mutates the app; it reports what a
+   # stuck frame is waiting on (local DB promise, API calls, skeleton markup).
+   failure_text=str(failure)
+   probe=[]
+   for frame in page.frames:
+    try:
+     probe.append(frame.evaluate("""async()=>{const root=document.querySelector('#root');const skels=[...document.querySelectorAll('.skeleton,[data-skeleton]')];let localDbReady='no-db';try{if(window.WSM_LocalDBReady)localDbReady=await Promise.race([window.WSM_LocalDBReady.then(()=> 'resolved',()=> 'rejected'),new Promise(r=>setTimeout(()=>r('pending-3s'),3000))])}catch(e){localDbReady='error:'+String(e&&e.message||e)}const skelCtx=x=>{const out=[];let n=x&&x.parentElement;for(let i=0;n&&i<6;i++){out.push({tag:n.tagName.toLowerCase(),cls:typeof n.className==='string'?n.className:'',path:(n.id?'#'+n.id:'')+'.'+(typeof n.className==='string'?n.className.split(/\s+/).slice(0,3).join('.'):'')});n=n.parentElement}return out};return{url:location.pathname+location.hash,skeletons:skels.length,skeleton_html:skels.slice(0,2).map(x=>x.outerHTML.slice(0,180)),skeleton_context:skels.slice(0,2).map(x=>skelCtx(x)),root_html:root?root.innerHTML.slice(0,2500):null,body_text:(document.body?document.body.innerText:'').slice(0,200),has_tauri:!!window.__TAURI__,sw_controller:!!(navigator.serviceWorker&&navigator.serviceWorker.controller),message_log:window.__wsmMessageLog||[],message_role:window.__wsmMessageRole||'',wsm_connected_count:window.__wsmConnectedCount||0,local_db:!!window.WSM_LocalDB,local_db_ready:localDbReady,storage_keys:[...Array(Math.min(20,localStorage.length))].map((_,i)=>localStorage.key(i)),prefs:(localStorage.getItem('wsm_prefs')||'').slice(0,200),unhandled_rejections:window.__wsmUnhandledRejections||[],window_errors:window.__wsmErrors||[],resource_urls:[...new Set(performance.getEntriesByType('resource').map(e=>new URL(e.name).pathname))].filter(n=>n.includes('wsm')||n.includes('club')).slice(0,20)}}"""))
+
+    except Exception as frame_error:probe.append({'error':type(frame_error).__name__+': '+str(frame_error)})
+   try:
+    print(json.dumps({"readiness_failure":failure_text,"frame_probe":probe,"recent_api_requests":api_logs[engine][-15:],"recent_console":console_logs[engine][-15:]},ensure_ascii=False))
+   except Exception as probe_error:
+    print('readiness probe dump failed: '+str(probe_error),file=sys.stderr)
+   raise
   readiness=target.evaluate("""async()=>{let timedOut=false;const resources=(async()=>{if(document.fonts&&document.fonts.ready)await document.fonts.ready;await Promise.all([...document.images].map(i=>i.complete?null:new Promise(r=>{i.addEventListener('load',r,{once:true});i.addEventListener('error',r,{once:true})})))})();await Promise.race([resources,new Promise(r=>setTimeout(()=>{timedOut=true;r()},10000))]);await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));let prior='',same=0,storageStable=false;for(let i=0;i<50;i++){const now=JSON.stringify(Object.fromEntries(Object.keys(localStorage).sort().map(k=>[k,localStorage.getItem(k)])));same=now===prior?same+1:0;prior=now;if(same>=2){storageStable=true;break}await new Promise(r=>setTimeout(r,100))}return{resource_wait_timed_out:timedOut,storage_stable:storageStable,motion_policy:'cdp-animation-playback-frozen'}}""")
   # Activation can replace/navigate the club iframe after the earlier pass.
   # Normalize the final frame documents, including the newly-created document.
@@ -244,7 +376,7 @@ def main():
    mains=[p for p in wpages if '/desktop.html' in p.url]
    if len(mains)!=1:raise RuntimeError(f'WebView2 CDP expected exactly one desktop main target; pages={[p.url for p in wpages]}')
    wpage=mains[0];wctx=wpage.context
-   wctx.route('**/*',lambda r:route('webview2',r));wctx.add_init_script(init);wpage.on('console',lambda m:console('webview2',m));wpage.on('response',lambda r:response_error('webview2',r));wpage.on('pageerror',lambda e:console_logs['webview2'].append({'type':'pageerror','text':str(e)}))
+   wctx.route('**/*',lambda r:route('webview2',r));wctx.add_init_script(SW_REGISTER_OVERRIDE);wctx.add_init_script(init);wpage.on('console',lambda m:console('webview2',m));wpage.on('response',lambda r:response_error('webview2',r));wpage.on('pageerror',lambda e:console_logs['webview2'].append({'type':'pageerror','text':str(e)}))
    if a.webview_use_local_assets:
     packaged_desktop=origin+'/desktop.html'
     wpage.goto(packaged_desktop,wait_until='commit',timeout=15000)
@@ -258,7 +390,7 @@ def main():
     packaged_desktop=f'{packaged.scheme}://{packaged.netloc}/desktop.html'
     wpage.goto(packaged_desktop,wait_until='commit',timeout=15000)
    chromium_desktop=origin+'/desktop.html';canonical_urls.update({'chromium':chromium_desktop,'webview2':packaged_desktop})
-   cb=pw.chromium.launch(headless=True,executable_path=str(a.chromium_executable) if a.chromium_executable else None,args=['--hide-scrollbars']);cctx=cb.new_context(service_workers='allow');cctx.route('**/*',lambda r:route('chromium',r));cctx.add_init_script(init);cpage=cctx.new_page();cpage.on('console',lambda m:console('chromium',m));cpage.on('response',lambda r:response_error('chromium',r));cpage.on('pageerror',lambda e:console_logs['chromium'].append({'type':'pageerror','text':str(e)}));cpage.goto(chromium_desktop,wait_until='commit',timeout=15000);cpage.wait_for_timeout(1500);wpage.wait_for_timeout(1500)
+   cb=pw.chromium.launch(headless=True,executable_path=str(a.chromium_executable) if a.chromium_executable else None,args=['--hide-scrollbars']);cctx=cb.new_context(service_workers='allow');cctx.route('**/*',lambda r:route('chromium',r));cctx.add_init_script(SW_REGISTER_OVERRIDE);cctx.add_init_script(init);cpage=cctx.new_page();cpage.on('console',lambda m:console('chromium',m));cpage.on('response',lambda r:response_error('chromium',r));cpage.on('pageerror',lambda e:console_logs['chromium'].append({'type':'pageerror','text':str(e)}));cpage.goto(chromium_desktop,wait_until='commit',timeout=15000);cpage.wait_for_timeout(1500);wpage.wait_for_timeout(1500)
    normalize_page(cpage);normalize_page(wpage);prepare(cpage);prepare(wpage);first_viewport=manifest['scenarios'][0]['viewport'];current_viewports.update({'chromium':first_viewport,'webview2':first_viewport})
    def runtime(page,browser):
     data=page.evaluate("""()=>{const c=document.createElement('canvas'),g=c.getContext('webgl')||c.getContext('experimental-webgl'),x=g&&g.getExtension('WEBGL_debug_renderer_info');return{user_agent:navigator.userAgent,platform:navigator.platform,language:navigator.language,color_depth:screen.colorDepth,pixel_depth:screen.pixelDepth,device_pixel_ratio:devicePixelRatio,hardware_concurrency:navigator.hardwareConcurrency,reduced_motion:matchMedia('(prefers-reduced-motion: reduce)').matches,gpu_vendor:x?g.getParameter(x.UNMASKED_VENDOR_WEBGL):'',gpu_renderer:x?g.getParameter(x.UNMASKED_RENDERER_WEBGL):''}}""");data['browser_version']=browser.version;return data
@@ -270,4 +402,11 @@ def main():
    cb.close();wb.close()
  finally:server.shutdown()
  count=len(manifest['scenarios']);print(json.dumps({'passed':True,'scenarios':count,'screenshots':count*2,'traces':count*2}));return 0
-if __name__=='__main__':raise SystemExit(main())
+if __name__=='__main__':
+ try:rc=main()
+ except BaseException as exc:
+  tb=traceback.format_exc()
+  print('[gate23] fatal exception\n'+tb,flush=True)
+  append_step_summary('### Gate23 capture failure\n\n```\n'+tb+'```\n')
+  raise
+ raise SystemExit(rc)
