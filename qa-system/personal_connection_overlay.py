@@ -52,8 +52,10 @@ def overlay(copy: Path, node_modules: Path):
     html = replace_once(original, '  <script>\n    (function () {',
                         '  <script src="./personal-connection-bundle.js"></script>\n  <script>\n    (function () {')
     html = re.sub(r'\bbusy\b', 'requestInFlight', html)
+    html = replace_once(html, 'id="wsm-test-internet" type="button">تست اینترنت</button>',
+                        'id="wsm-test-internet" type="button">تست API فروشگاه</button>')
     html = replace_once(html, "        lastSite = normalizeSite(siteInput.value);\n        return lastSite;",
-      "        var rest = window.WsmConnection.normalizeStoreUrl(siteInput.value);\n        lastSite = {site: new URL(rest).origin, rest: rest};\n        return lastSite;")
+      "        var rest;\n        try { rest = window.WsmConnection.normalizeStoreUrl(siteInput.value); }\n        catch (error) { throw new Error('نشانی فروشگاه معتبر نیست؛ نشانی HTTPS فروشگاه را وارد کنید.'); }\n        lastSite = {site: new URL(rest).origin, rest: rest};\n        return lastSite;")
     anchor = '      function requestJson(url, options, timeoutMs) {\n'
     injection = """      function requestJson(url, options, timeoutMs) {
         options = options || {};
@@ -61,7 +63,7 @@ def overlay(copy: Path, node_modules: Path):
         var deps = {isTauri:desktop, nativeFetch:window.WsmNativeFetch, webFetch:window.fetch && window.fetch.bind(window), timeout:timeoutMs};
         var method = String(options.method || 'GET').toUpperCase();
         if (method === 'GET') return window.WsmConnection.publicStoreTest(url, deps).catch(function (error) { var safe = window.WsmConnection.redactDiagnostic(error); throw new Error('آزمون API فروشگاه ناموفق بود. کد: ' + safe.category + (safe.httpStatus ? ' HTTP ' + safe.httpStatus : '')); });
-        if (desktop) return window.WsmConnection.connectStore(url.replace(/handshake$/, ''), options.body, deps).catch(function (error) { var safe = window.WsmConnection.redactDiagnostic(error); throw new Error('اتصال امن به فروشگاه ناموفق بود. کد: ' + safe.category + (safe.httpStatus ? ' HTTP ' + safe.httpStatus : '')); });
+        return window.WsmConnection.connectStore(url.replace(/handshake$/, ''), options.body, deps).catch(function (error) { var safe = window.WsmConnection.redactDiagnostic(error); throw new Error('اتصال امن به فروشگاه ناموفق بود. کد: ' + safe.category + (safe.httpStatus ? ' HTTP ' + safe.httpStatus : '')); });
 """
     html = replace_once(html, anchor, injection)
     html = replace_once(html, "          redirect: 'follow'", "          redirect: 'error'")
@@ -282,6 +284,9 @@ def audit_experimental_overlay(copy: Path, expected_hashes):
           and not re.search(r'Authorization|access_key|api_key|\bbody\s*:', public_section(), re.I))
     check('single_sensitive_request',bundle_name,
           lambda: sensitive_section().count('deps.nativeFetch(url,') == 1 and 'method: "POST"' in sensitive_section())
+    check('page_sensitive_requires_native',page_name,
+          lambda: "return window.WsmConnection.connectStore(url.replace(/handshake$/, ''), options.body, deps)" in text(page_name)
+          and 'if (desktop) return window.WsmConnection.connectStore' not in text(page_name))
     check('https_only',bundle_name,
           lambda: 'url.protocol !== "https:"' in url_section() and 'url.hostname !== HOST' in url_section())
     check('redirect_rejection',bundle_name,

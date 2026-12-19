@@ -8,7 +8,9 @@
   const API = '/wp-json/wsm/v1/';
   function normalizeStoreUrl(input) {
     let url;
-    try { url = new URL(String(input).trim()); } catch (_) { throw {category:'INVALID_URL'}; }
+    let value = String(input).trim();
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) value = 'https://' + value;
+    try { url = new URL(value); } catch (_) { throw {category:'INVALID_URL'}; }
     if (url.protocol !== 'https:' || url.hostname !== HOST || url.port || url.username || url.password || url.search || url.hash ||
         !['/', '/wsm-connect', '/wsm-connect/', API, API.slice(0,-1)].includes(url.pathname)) throw {category:'INVALID_URL'};
     return 'https://' + HOST + API;
@@ -20,9 +22,11 @@
       host === 'tauri.localhost' || host === 'localhost.tauri' || host.endsWith('.tauri.localhost');
   }
   function classifySafeError(error) {
-    const allowed = ['INVALID_URL','NATIVE_UNAVAILABLE','TIMEOUT','REDIRECT_REJECTED','HTTP_ERROR','INVALID_RESPONSE','NETWORK_FAILURE','SCOPE_DENIED','PERMISSION_DENIED'];
+    const allowed = ['INVALID_URL','NATIVE_UNAVAILABLE','TIMEOUT','REDIRECT_REJECTED','HTTP_ERROR','INVALID_RESPONSE','NETWORK_FAILURE','SCOPE_DENIED','PERMISSION_DENIED','RESPONSE_READ_FAILURE','IPC_CONTRACT_ERROR'];
     if (error && typeof error === 'object' && allowed.includes(error.category)) return error.category;
     const message = typeof error === 'string' ? error : (error && typeof error.message === 'string' ? error.message : '');
+    if (message === 'error decoding response body') return 'RESPONSE_READ_FAILURE';
+    if (/^invalid args `streamChannel` for command `fetch_read_body`:/i.test(message)) return 'IPC_CONTRACT_ERROR';
     if (message.startsWith('url not allowed on the configured scope:')) return 'SCOPE_DENIED';
     if (/^(?:Command )?plugin:http\|[\w-]+ not allowed by ACL$/i.test(message) || /^http\.[\w-]+ (?:not allowed|explicitly denied)/i.test(message)) return 'PERMISSION_DENIED';
     return 'NETWORK_FAILURE';
@@ -50,7 +54,7 @@
         throw {category:'REDIRECT_REJECTED'};
       }
       if (!response.ok) { try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {} throw {category:'HTTP_ERROR',httpStatus:response.status}; }
-      let payload; try { payload = await Promise.race([response.json(), deadline]); } catch (_) { throw {category:timedOut?'TIMEOUT':'INVALID_RESPONSE'}; }
+      let payload; try { payload = await Promise.race([response.json(), deadline]); } catch (error) { const category = classifySafeError(error); throw {category:timedOut?'TIMEOUT':['PERMISSION_DENIED','RESPONSE_READ_FAILURE','IPC_CONTRACT_ERROR'].includes(category) ? category : 'INVALID_RESPONSE'}; }
       if (timedOut) throw {category:'TIMEOUT'};
       if (!payload || payload.namespace !== 'wsm/v1' || !payload.routes || typeof payload.routes !== 'object' || Array.isArray(payload.routes)) throw {category:'INVALID_RESPONSE'};
       return {response:{ok:true,status:response.status},payload};
@@ -73,7 +77,7 @@
         throw {category:'REDIRECT_REJECTED'};
       }
       if (!response.ok) { try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {} throw {category:'HTTP_ERROR',httpStatus:response.status}; }
-      let payload; try { payload = await Promise.race([response.json(), deadline]); } catch (_) { throw {category:timedOut?'TIMEOUT':'INVALID_RESPONSE'}; }
+      let payload; try { payload = await Promise.race([response.json(), deadline]); } catch (error) { const category = classifySafeError(error); throw {category:timedOut?'TIMEOUT':['PERMISSION_DENIED','RESPONSE_READ_FAILURE','IPC_CONTRACT_ERROR'].includes(category) ? category : 'INVALID_RESPONSE'}; }
       if (timedOut) throw {category:'TIMEOUT'};
       return {response:{ok:true,status:response.status},payload};
     } finally { clearTimeout(timer); }

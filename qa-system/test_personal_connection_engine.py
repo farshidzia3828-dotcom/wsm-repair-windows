@@ -12,7 +12,7 @@ class ConnectionEngineTests(unittest.TestCase):
         self.assertEqual(p.returncode,0,p.stderr)
 
     def test_url_and_https(self):
-        self.run_js("for(const p of ['', '/', '/wsm-connect','/wp-json/wsm/v1/'])assert.equal(e.normalizeStoreUrl('https://rointansupplement.ir'+p),'https://rointansupplement.ir/wp-json/wsm/v1/');for(const p of ['http://rointansupplement.ir','https://evil.example','https://u:p@rointansupplement.ir','https://rointansupplement.ir/?key=x'])assert.throws(()=>e.normalizeStoreUrl(p));")
+        self.run_js("for(const p of ['', '/', '/wsm-connect','/wp-json/wsm/v1/'])for(const scheme of ['', 'https://'])assert.equal(e.normalizeStoreUrl(scheme+'rointansupplement.ir'+p),'https://rointansupplement.ir/wp-json/wsm/v1/');for(const p of ['http://rointansupplement.ir','https://evil.example','https://u:p@rointansupplement.ir','https://rointansupplement.ir/?key=x','rointansupplement.ir.evil.test'])assert.throws(()=>e.normalizeStoreUrl(p));")
 
     def test_public_native_get_without_key(self):
         self.run_js("let calls=0;const r=await e.publicStoreTest('https://rointansupplement.ir',{isTauri:true,nativeFetch:async(u,i)=>{calls++;assert.equal(i.method,'GET');assert.equal(i.body,undefined);assert.equal(i.headers.Authorization,undefined);assert.equal(i.maxRedirections,0);return new Response(JSON.stringify({namespace:'wsm/v1',routes:{}}))}});assert.equal(calls,1);assert.equal(r.response.ok,true)")
@@ -42,6 +42,22 @@ assert.deepEqual(e.redactDiagnostic({category:'HTTP_ERROR',httpStatus:403,body:p
 for(const status of [-1,600,3.14,'403'])assert.deepEqual(e.redactDiagnostic({category:'HTTP_ERROR',httpStatus:status}),{category:'HTTP_ERROR'});
 let calls=0;await assert.rejects(e.publicStoreTest('https://rointansupplement.ir',{isTauri:true,nativeFetch:async()=>{calls++;throw 'url not allowed on the configured scope: '+privateValue}}),x=>x.category==='SCOPE_DENIED'&&!JSON.stringify(x).includes(privateValue));assert.equal(calls,1);
 await assert.rejects(e.connectStore('https://rointansupplement.ir',privateValue,{isTauri:true,nativeFetch:async()=>({ok:false,status:403})}),x=>x.category==='HTTP_ERROR'&&x.httpStatus===403&&!JSON.stringify(x).includes(privateValue));
+""")
+
+    def test_response_body_ipc_permission_is_not_hidden(self):
+        self.run_js("""
+const site='https://rointansupplement.ir', secret='only-test-private';
+for(const method of ['public','connect']) {
+ let calls=0;const deps={isTauri:true,nativeFetch:async()=>{calls++;return {ok:true,status:200,json:async()=>{throw 'Command plugin:http|fetch_read_body not allowed by ACL'}}}};
+ const run=()=>method==='public'?e.publicStoreTest(site,deps):e.connectStore(site,secret,deps);
+ await assert.rejects(run(),x=>x.category==='PERMISSION_DENIED'&&!JSON.stringify(x).includes(secret));assert.equal(calls,1);
+ deps.nativeFetch=async()=>({ok:true,status:200,json:async()=>{throw 'error decoding response body'}});
+ await assert.rejects(run(),x=>x.category==='RESPONSE_READ_FAILURE'&&!JSON.stringify(x).includes(secret));
+ deps.nativeFetch=async()=>({ok:true,status:200,json:async()=>{throw 'invalid args `streamChannel` for command `fetch_read_body`: '+secret}});
+ await assert.rejects(run(),x=>x.category==='IPC_CONTRACT_ERROR'&&!JSON.stringify(x).includes(secret));
+ deps.nativeFetch=async()=>({ok:true,status:200,json:async()=>{throw Error(secret)}});
+ await assert.rejects(run(),x=>x.category==='INVALID_RESPONSE'&&!JSON.stringify(x).includes(secret));
+}
 """)
 
     def test_runtime_detection(self):
