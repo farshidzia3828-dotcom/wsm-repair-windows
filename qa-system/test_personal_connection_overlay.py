@@ -253,6 +253,21 @@ vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),ctx);const e=ctx.wind
             self.assertEqual(engine.installer['sha256'],hashlib.sha256(b'test-only-not-an-executable').hexdigest())
             self.assertEqual(json.loads((root/'evidence/installer-identity.json').read_text()),engine.installer)
 
+    def test_ui_displays_only_safe_error_category(self):
+        script=r'''
+const fs=require('fs'),assert=require('node:assert/strict');const {JSDOM,VirtualConsole}=require(process.argv[3]+'/jsdom');
+const vc=new VirtualConsole();vc.on('jsdomError',()=>{});const d=new JSDOM(fs.readFileSync(process.argv[1],'utf8'),{url:'http://tauri.localhost/connect.html',runScripts:'outside-only',virtualConsole:vc}),w=d.window;
+Object.assign(w,{Headers,Request,Response,AbortController,ReadableStream,TextEncoder,Uint8Array});const logs=[];w.console={time(){},timeEnd(){},info(...x){logs.push(x)},error(...x){logs.push(x)}};
+w.__TAURI_INTERNALS__={invoke:async()=>{throw Error('unexpected native call')}};w.eval(fs.readFileSync(process.argv[2],'utf8'));
+const secret='only-test-private';let calls=0;w.WsmNativeFetch=async(url,init)=>{calls++;assert.equal(init.method,'GET');assert.equal(init.body,undefined);throw 'url not allowed on the configured scope: '+secret};
+w.eval([...w.document.querySelectorAll('script:not([src])')].map(x=>x.textContent).find(x=>x.includes('function requestJson')));
+w.document.querySelector('#wsm-site').value='https://rointansupplement.ir/wsm-connect';const button=w.document.querySelector('#wsm-test-site');
+(async()=>{button.click();const end=Date.now()+2000;while(button.disabled){if(Date.now()>end)throw Error('not released');await new Promise(r=>setTimeout(r,5))}const status=w.document.querySelector('#wsm-status').textContent;assert(status.includes('SCOPE_DENIED'));assert(!status.includes(secret));assert(!JSON.stringify(logs).includes(secret));assert.equal(calls,1);d.window.close()})().catch(e=>{console.error(e);d.window.close();process.exit(1)});
+'''
+        dist=self.copy/'wsm-app/dist'
+        p=subprocess.run(['node','-e',script,str(dist/'connect.html'),str(dist/'personal-connection-bundle.js'),TEST_DEPS],capture_output=True,text=True,timeout=10)
+        self.assertEqual(p.returncode,0,p.stderr)
+
     def test_ui_timeout_releases_buttons(self):
         script=r'''
 const fs=require('fs'),assert=require('node:assert/strict');const {JSDOM,VirtualConsole}=require(process.argv[3]+'/jsdom');

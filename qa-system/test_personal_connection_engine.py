@@ -32,6 +32,18 @@ class ConnectionEngineTests(unittest.TestCase):
     def test_deadline_when_transport_or_response_ignores_abort(self):
         self.run_js("const never=()=>new Promise(()=>{});await assert.rejects(e.publicStoreTest('https://rointansupplement.ir',{isTauri:true,timeout:100,nativeFetch:never}),x=>x.category==='TIMEOUT');await assert.rejects(e.connectStore('https://rointansupplement.ir','test',{isTauri:true,timeout:100,nativeFetch:never}),x=>x.category==='TIMEOUT');await assert.rejects(e.connectStore('https://rointansupplement.ir','test',{isTauri:true,timeout:100,nativeFetch:async()=>({ok:true,status:200,url:'',json:never})}),x=>x.category==='TIMEOUT')")
 
+    def test_safe_diagnostics_hide_original_errors_and_http_payload(self):
+        self.run_js("""
+const privateValue='private-test-value';
+assert.equal(e.classifySafeError('url not allowed on the configured scope: https://example.invalid/?key='+privateValue),'SCOPE_DENIED');
+assert.equal(e.classifySafeError('Command plugin:http|fetch not allowed by ACL'),'PERMISSION_DENIED');
+assert.equal(e.classifySafeError('http.fetch not allowed on window local'),'PERMISSION_DENIED');
+assert.deepEqual(e.redactDiagnostic({category:'HTTP_ERROR',httpStatus:403,body:privateValue}),{category:'HTTP_ERROR',httpStatus:403});
+for(const status of [-1,600,3.14,'403'])assert.deepEqual(e.redactDiagnostic({category:'HTTP_ERROR',httpStatus:status}),{category:'HTTP_ERROR'});
+let calls=0;await assert.rejects(e.publicStoreTest('https://rointansupplement.ir',{isTauri:true,nativeFetch:async()=>{calls++;throw 'url not allowed on the configured scope: '+privateValue}}),x=>x.category==='SCOPE_DENIED'&&!JSON.stringify(x).includes(privateValue));assert.equal(calls,1);
+await assert.rejects(e.connectStore('https://rointansupplement.ir',privateValue,{isTauri:true,nativeFetch:async()=>({ok:false,status:403})}),x=>x.category==='HTTP_ERROR'&&x.httpStatus===403&&!JSON.stringify(x).includes(privateValue));
+""")
+
     def test_runtime_detection(self):
         self.run_js("assert.equal(!!e.detectRuntime({location:{hostname:'tauri.localhost'}}),true);assert.equal(!!e.detectRuntime({location:{hostname:'example.test'}}),false);assert.equal(!!e.detectRuntime({__TAURI_INTERNALS__:{},location:{}}),true)")
 

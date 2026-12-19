@@ -20,10 +20,18 @@
       host === 'tauri.localhost' || host === 'localhost.tauri' || host.endsWith('.tauri.localhost');
   }
   function classifySafeError(error) {
-    const allowed = ['INVALID_URL','NATIVE_UNAVAILABLE','TIMEOUT','REDIRECT_REJECTED','HTTP_ERROR','INVALID_RESPONSE','NETWORK_FAILURE'];
-    return allowed.includes(error && error.category) ? error.category : 'NETWORK_FAILURE';
+    const allowed = ['INVALID_URL','NATIVE_UNAVAILABLE','TIMEOUT','REDIRECT_REJECTED','HTTP_ERROR','INVALID_RESPONSE','NETWORK_FAILURE','SCOPE_DENIED','PERMISSION_DENIED'];
+    if (error && typeof error === 'object' && allowed.includes(error.category)) return error.category;
+    const message = typeof error === 'string' ? error : (error && typeof error.message === 'string' ? error.message : '');
+    if (message.startsWith('url not allowed on the configured scope:')) return 'SCOPE_DENIED';
+    if (/^(?:Command )?plugin:http\|[\w-]+ not allowed by ACL$/i.test(message) || /^http\.[\w-]+ (?:not allowed|explicitly denied)/i.test(message)) return 'PERMISSION_DENIED';
+    return 'NETWORK_FAILURE';
   }
-  function redactDiagnostic(error) { return {category:classifySafeError(error)}; }
+  function redactDiagnostic(error) {
+    const category = classifySafeError(error), result = {category};
+    if (category === 'HTTP_ERROR' && error && Number.isInteger(error.httpStatus) && error.httpStatus >= 100 && error.httpStatus <= 599) result.httpStatus = error.httpStatus;
+    return result;
+  }
   async function publicStoreTest(site, dependencies) {
     const url = normalizeStoreUrl(site), deps = dependencies || {};
     const native = !!deps.isTauri, sender = native ? deps.nativeFetch : deps.webFetch;
@@ -35,13 +43,13 @@
       const init = {method:'GET', headers:{Accept:'application/json'}, credentials:'omit', redirect:native?'manual':'error', signal:controller.signal};
       if (native) { init.maxRedirections=0; init.connectTimeout=Math.min(timeout,10000); }
       let response;
-      try { response = await Promise.race([sender(url, init), deadline]); } catch (_) { throw {category:timedOut?'TIMEOUT':'NETWORK_FAILURE'}; }
+      try { response = await Promise.race([sender(url, init), deadline]); } catch (error) { throw {category:timedOut?'TIMEOUT':classifySafeError(error)}; }
       if (timedOut) { try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {} throw {category:'TIMEOUT'}; }
       if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
         try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {}
         throw {category:'REDIRECT_REJECTED'};
       }
-      if (!response.ok) { try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {} throw {category:'HTTP_ERROR'}; }
+      if (!response.ok) { try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {} throw {category:'HTTP_ERROR',httpStatus:response.status}; }
       let payload; try { payload = await Promise.race([response.json(), deadline]); } catch (_) { throw {category:timedOut?'TIMEOUT':'INVALID_RESPONSE'}; }
       if (timedOut) throw {category:'TIMEOUT'};
       if (!payload || payload.namespace !== 'wsm/v1' || !payload.routes || typeof payload.routes !== 'object' || Array.isArray(payload.routes)) throw {category:'INVALID_RESPONSE'};
@@ -58,13 +66,13 @@
       let response;
       try { response = await Promise.race([deps.nativeFetch(url, {method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},
         body,credentials:'omit',redirect:'manual',signal:controller.signal,maxRedirections:0,connectTimeout:Math.min(timeout,10000)}), deadline]); }
-      catch (_) { throw {category:timedOut?'TIMEOUT':'NETWORK_FAILURE'}; }
+      catch (error) { throw {category:timedOut?'TIMEOUT':classifySafeError(error)}; }
       if (timedOut) { try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {} throw {category:'TIMEOUT'}; }
       if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
         try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {}
         throw {category:'REDIRECT_REJECTED'};
       }
-      if (!response.ok) { try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {} throw {category:'HTTP_ERROR'}; }
+      if (!response.ok) { try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {} throw {category:'HTTP_ERROR',httpStatus:response.status}; }
       let payload; try { payload = await Promise.race([response.json(), deadline]); } catch (_) { throw {category:timedOut?'TIMEOUT':'INVALID_RESPONSE'}; }
       if (timedOut) throw {category:'TIMEOUT'};
       return {response:{ok:true,status:response.status},payload};

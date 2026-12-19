@@ -60,8 +60,8 @@ def overlay(copy: Path, node_modules: Path):
         var desktop = window.WsmConnection.detectRuntime(window);
         var deps = {isTauri:desktop, nativeFetch:window.WsmNativeFetch, webFetch:window.fetch && window.fetch.bind(window), timeout:timeoutMs};
         var method = String(options.method || 'GET').toUpperCase();
-        if (method === 'GET') return window.WsmConnection.publicStoreTest(url, deps).catch(function () { throw new Error('آزمون API فروشگاه ناموفق بود.'); });
-        if (desktop) return window.WsmConnection.connectStore(url.replace(/handshake$/, ''), options.body, deps).catch(function () { throw new Error('اتصال امن به فروشگاه ناموفق بود.'); });
+        if (method === 'GET') return window.WsmConnection.publicStoreTest(url, deps).catch(function (error) { var safe = window.WsmConnection.redactDiagnostic(error); throw new Error('آزمون API فروشگاه ناموفق بود. کد: ' + safe.category + (safe.httpStatus ? ' HTTP ' + safe.httpStatus : '')); });
+        if (desktop) return window.WsmConnection.connectStore(url.replace(/handshake$/, ''), options.body, deps).catch(function (error) { var safe = window.WsmConnection.redactDiagnostic(error); throw new Error('اتصال امن به فروشگاه ناموفق بود. کد: ' + safe.category + (safe.httpStatus ? ' HTTP ' + safe.httpStatus : '')); });
 """
     html = replace_once(html, anchor, injection)
     html = replace_once(html, "          redirect: 'follow'", "          redirect: 'error'")
