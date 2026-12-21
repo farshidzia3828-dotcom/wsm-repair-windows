@@ -22,11 +22,13 @@
       host === 'tauri.localhost' || host === 'localhost.tauri' || host.endsWith('.tauri.localhost');
   }
   function classifySafeError(error) {
-    const allowed = ['INVALID_URL','NATIVE_UNAVAILABLE','TIMEOUT','REDIRECT_REJECTED','HTTP_ERROR','INVALID_RESPONSE','NETWORK_FAILURE','SCOPE_DENIED','PERMISSION_DENIED','RESPONSE_READ_FAILURE','IPC_CONTRACT_ERROR'];
+    const allowed = ['INVALID_URL','NATIVE_UNAVAILABLE','TIMEOUT','REDIRECT_REJECTED','HTTP_ERROR','INVALID_RESPONSE','NETWORK_FAILURE','SCOPE_DENIED','PERMISSION_DENIED','RESPONSE_READ_FAILURE','IPC_CONTRACT_ERROR','TRANSPORT_SEND_FAILURE','CLIENT_TYPE_ERROR'];
     if (error && typeof error === 'object' && allowed.includes(error.category)) return error.category;
     const message = typeof error === 'string' ? error : (error && typeof error.message === 'string' ? error.message : '');
+    if (/^error sending request for url \(/i.test(message)) return 'TRANSPORT_SEND_FAILURE';
+    if (error && typeof error === 'object' && error.name === 'TypeError') return 'CLIENT_TYPE_ERROR';
     if (message === 'error decoding response body') return 'RESPONSE_READ_FAILURE';
-    if (/^invalid args `streamChannel` for command `fetch_read_body`:/i.test(message)) return 'IPC_CONTRACT_ERROR';
+    if (message === 'missing client-config header' || /^invalid args `(?:streamChannel|clientConfig)` for command `(?:fetch|fetch_read_body)`:/i.test(message)) return 'IPC_CONTRACT_ERROR';
     if (message.startsWith('url not allowed on the configured scope:')) return 'SCOPE_DENIED';
     if (/^(?:Command )?plugin:http\|[\w-]+ not allowed by ACL$/i.test(message) || /^http\.[\w-]+ (?:not allowed|explicitly denied)/i.test(message)) return 'PERMISSION_DENIED';
     return 'NETWORK_FAILURE';
@@ -62,14 +64,17 @@
   }
   async function connectStore(site, body, dependencies) {
     const url = normalizeStoreUrl(site) + 'handshake', deps = dependencies || {};
-    if (!deps.isTauri || typeof deps.nativeFetch !== 'function') throw {category:'NATIVE_UNAVAILABLE'};
+    const sender = deps.transport === 'webview' ? deps.webFetch : (deps.isTauri ? deps.nativeFetch : undefined);
+    if (typeof sender !== 'function') throw {category:deps.transport === 'webview' ? 'NETWORK_FAILURE' : 'NATIVE_UNAVAILABLE'};
     const timeout = Number.isFinite(deps.timeout) ? Math.max(100, Math.min(30000, deps.timeout)) : 15000;
     const controller = new AbortController(); let timedOut = false, timer;
     const deadline = new Promise((_, reject) => { timer = setTimeout(() => { timedOut = true; controller.abort(); reject({category:'TIMEOUT'}); }, timeout); });
     try {
       let response;
-      try { response = await Promise.race([deps.nativeFetch(url, {method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},
-        body,credentials:'omit',redirect:'manual',signal:controller.signal,maxRedirections:0,connectTimeout:Math.min(timeout,10000)}), deadline]); }
+      const init = {method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},
+        body,credentials:'omit',redirect:deps.transport === 'webview' ? 'error' : 'manual',signal:controller.signal};
+      if (deps.transport !== 'webview') { init.maxRedirections=0; init.connectTimeout=Math.min(timeout,10000); }
+      try { response = await Promise.race([sender(url, init), deadline]); }
       catch (error) { throw {category:timedOut?'TIMEOUT':classifySafeError(error)}; }
       if (timedOut) { try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {} throw {category:'TIMEOUT'}; }
       if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {

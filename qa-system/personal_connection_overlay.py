@@ -52,24 +52,84 @@ def overlay(copy: Path, node_modules: Path):
     html = replace_once(original, '  <script>\n    (function () {',
                         '  <script src="./personal-connection-bundle.js"></script>\n  <script>\n    (function () {')
     html = re.sub(r'\bbusy\b', 'requestInFlight', html)
+    html = replace_once(html, '<div class="status" id="wsm-status"', '<pre id="wsm-transport-results" aria-live="polite"></pre><button id="wsm-copy-report" type="button">کپی گزارش امن</button><div class="status" id="wsm-status"')
     html = replace_once(html, 'id="wsm-test-internet" type="button">تست اینترنت</button>',
                         'id="wsm-test-internet" type="button">تست API فروشگاه</button>')
     html = replace_once(html, "        lastSite = normalizeSite(siteInput.value);\n        return lastSite;",
       "        var rest;\n        try { rest = window.WsmConnection.normalizeStoreUrl(siteInput.value); }\n        catch (error) { throw new Error('نشانی فروشگاه معتبر نیست؛ نشانی HTTPS فروشگاه را وارد کنید.'); }\n        lastSite = {site: new URL(rest).origin, rest: rest};\n        return lastSite;")
     anchor = '      function requestJson(url, options, timeoutMs) {\n'
-    injection = """      function requestJson(url, options, timeoutMs) {
+    injection = """      var transportReport = [];
+      var reportNode = document.getElementById('wsm-transport-results');
+      function displayMatrix(web, native, selected, handshake) {
+        var line = function (x) { return x.success ? 'موفق' : 'ناموفق (' + x.category + (x.http_status ? ' HTTP ' + x.http_status : '') + ')'; };
+        reportNode.textContent = 'WebView API: ' + line(web) + '\\nNative API: ' + line(native) + '\\nTransport: ' + (selected || 'none') + '\\nHandshake: ' + (handshake || 'انجام نشده');
+      }
+      function addSafeRecord(record) {
+        var origin = String(window.location.origin || 'unknown');
+        if (!/^(?:https?:\\/\\/tauri\\.localhost|tauri:\\/\\/localhost)$/.test(origin)) origin = 'unknown';
+        var item = {app_version:'2.3.0.159', origin:origin, transport:record.transport, stage:record.stage,
+          category:record.category || (record.success ? 'OK' : 'NETWORK_FAILURE'), elapsed_ms:record.elapsed_ms};
+        if (Number.isInteger(record.http_status)) item.http_status = record.http_status;
+        transportReport.push(item);
+      }
+      document.getElementById('wsm-copy-report').addEventListener('click', function () {
+        var report = JSON.stringify(transportReport);
+        if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') { setStatus('کپی امن در این محیط در دسترس نیست.', 'error'); return; }
+        navigator.clipboard.writeText(report).then(function () { setStatus('گزارش امن کپی شد.', 'ok'); }, function () { setStatus('کپی گزارش امن ناموفق بود.', 'error'); });
+      });
+      async function runTransportMatrix(site) {
+        transportReport = [];
+        var web = await window.WsmTransportMatrix.measurePublic(site, 'webview', window.fetch && window.fetch.bind(window));
+        addSafeRecord(web);
+        var native = await window.WsmTransportMatrix.measurePublic(site, 'native', window.WsmConnection.detectRuntime(window) ? window.WsmNativeFetch : undefined);
+        addSafeRecord(native);
+        var selected = window.WsmTransportMatrix.selectTransport(web, native);
+        displayMatrix(web, native, selected, 'انجام نشده');
+        return {web:web, native:native, selected:selected};
+      }
+      function requestJson(url, options, timeoutMs) {
         options = options || {};
         var desktop = window.WsmConnection.detectRuntime(window);
         var deps = {isTauri:desktop, nativeFetch:window.WsmNativeFetch, webFetch:window.fetch && window.fetch.bind(window), timeout:timeoutMs};
         var method = String(options.method || 'GET').toUpperCase();
-        if (method === 'GET') return window.WsmConnection.publicStoreTest(url, deps).catch(function (error) { var safe = window.WsmConnection.redactDiagnostic(error); throw new Error('آزمون API فروشگاه ناموفق بود. کد: ' + safe.category + (safe.httpStatus ? ' HTTP ' + safe.httpStatus : '')); });
-        return window.WsmConnection.connectStore(url.replace(/handshake$/, ''), options.body, deps).catch(function (error) { var safe = window.WsmConnection.redactDiagnostic(error); throw new Error('اتصال امن به فروشگاه ناموفق بود. کد: ' + safe.category + (safe.httpStatus ? ' HTTP ' + safe.httpStatus : '')); });
+        if (method === 'GET') return window.WsmConnection.publicStoreTest(url, deps);
+        return runTransportMatrix(url.replace(/handshake$/, '')).then(async function (matrix) {
+          if (!matrix.selected) { addSafeRecord({transport:'none', stage:'selection', success:false, elapsed_ms:0, category:'BOTH_TRANSPORTS_FAILED'}); throw new Error('اتصال ممکن نیست. کد: BOTH_TRANSPORTS_FAILED'); }
+          deps.transport = matrix.selected;
+          var started = Date.now();
+          try {
+            var result = await window.WsmConnection.connectStore(url.replace(/handshake$/, ''), options.body, deps);
+            var envelope = result.payload || {};
+            var data = envelope && envelope.data && typeof envelope.data === 'object' ? envelope.data : envelope;
+            if (!data || !data.token) throw {category:'INVALID_RESPONSE'};
+            addSafeRecord({transport:matrix.selected, stage:'handshake', success:true, elapsed_ms:Math.max(0,Date.now()-started), http_status:result.response.status});
+            displayMatrix(matrix.web, matrix.native, matrix.selected, 'موفق');
+            return result;
+          } catch (error) {
+            var safe = window.WsmConnection.redactDiagnostic(error);
+            var category = safe.category === 'HTTP_ERROR' ? 'HANDSHAKE_REJECTED' : safe.category === 'INVALID_RESPONSE' ? 'API_RESPONSE_INVALID' :
+              (safe.category === 'NETWORK_FAILURE' || safe.category === 'CLIENT_TYPE_ERROR' || safe.category === 'TRANSPORT_SEND_FAILURE') ? (matrix.selected === 'webview' ? 'WEBVIEW_FETCH_FAILURE' : 'NATIVE_TRANSPORT_FAILURE') : safe.category;
+            addSafeRecord({transport:matrix.selected, stage:'handshake', success:false, elapsed_ms:Math.max(0,Date.now()-started), category:category, http_status:safe.httpStatus});
+            displayMatrix(matrix.web, matrix.native, matrix.selected, 'ناموفق (' + category + ')');
+            throw new Error('اتصال امن ناموفق بود. کد: ' + category + (safe.httpStatus ? ' HTTP ' + safe.httpStatus : ''));
+          }
+        });
 """
     html = replace_once(html, anchor, injection)
     html = replace_once(html, "          redirect: 'follow'", "          redirect: 'error'")
     start = html.index("      testInternetButton.addEventListener('click', function () {")
-    end = html.index("      testSiteButton.addEventListener('click', function () {", start)
-    html = html[:start] + "      testInternetButton.addEventListener('click', function () { if (!requestInFlight) testSiteButton.click(); });\n\n" + html[end:]
+    end = html.index("      form.addEventListener('submit', function (event) {", start)
+    html = html[:start] + """      testInternetButton.addEventListener('click', function () { if (!requestInFlight) testSiteButton.click(); });
+      testSiteButton.addEventListener('click', function () {
+        if (requestInFlight) return;
+        var target; try { target = currentTarget(); } catch (error) { setStatus(error.message, 'error'); return; }
+        setBusy(true); setStatus('در حال بررسی دو مسیر API…', 'info');
+        runTransportMatrix(target.rest).then(function (matrix) {
+          setStatus(matrix.selected ? 'آزمون API پایان یافت.' : 'هر دو مسیر ناموفق بودند. کد: BOTH_TRANSPORTS_FAILED', matrix.selected ? 'ok' : 'error');
+        }).catch(function () { setStatus('آزمون API ناموفق بود. کد: NETWORK_FAILURE', 'error'); }).finally(function () { setBusy(false); });
+      });
+
+""" + html[end:]
     html = replace_once(html, "        return payload && typeof payload.message === 'string' && payload.message.trim() ? payload.message : fallback;", '        return fallback;')
     html = html.replace('دکمهٔ تست اینترنت برای خواندن IP به <span dir="ltr">api.ipify.org</span> وصل می‌شود.', 'آزمون اتصال، API فروشگاه را بررسی می‌کند.')
     # Hash the actual inline script exactly as Chromium does.
@@ -93,7 +153,7 @@ def overlay(copy: Path, node_modules: Path):
     matches[0]['allow'] = SCOPE
     with tempfile.TemporaryDirectory(prefix='wsm-connection-build-') as folder:
         entry, output = Path(folder)/'entry.js', Path(folder)/'bundle.js'
-        entry.write_text("import { fetch as nativeFetch } from '@tauri-apps/plugin-http';\nimport engine from ENGINE;\nwindow.WsmConnection=engine;window.WsmNativeFetch=nativeFetch;\n".replace('ENGINE',json.dumps(str(HERE/'personal_connection_engine.js'))),encoding='utf-8')
+        entry.write_text("import { fetch as nativeFetch } from '@tauri-apps/plugin-http';\nimport engine from ENGINE;\nimport matrix from MATRIX;\nwindow.WsmConnection=engine;window.WsmTransportMatrix=matrix;window.WsmNativeFetch=nativeFetch;\n".replace('ENGINE',json.dumps(str(HERE/'personal_connection_engine.js'))).replace('MATRIX',json.dumps(str(HERE/'personal_transport_matrix.js'))),encoding='utf-8')
         subprocess.run(['node',str(esbuild),str(entry),'--bundle','--format=iife','--platform=browser','--outfile='+str(output)],
                        check=True,capture_output=True,env=dict(os.environ,NODE_PATH=str(node_modules)))
         bundle = output.read_bytes()
@@ -276,21 +336,29 @@ def audit_experimental_overlay(copy: Path, expected_hashes):
     check('connection_asset',bundle_name,
           lambda: all(x in text(bundle_name) for x in ('WsmConnection','plugin:http|fetch')))
     check('desktop_native_transport',bundle_name,
-          lambda: 'window.WsmNativeFetch = fetch' in text(bundle_name) and 'deps.nativeFetch(url,' in sensitive_section())
+          lambda: 'window.WsmNativeFetch = fetch' in text(bundle_name) and 'deps.nativeFetch' in sensitive_section() and 'sender(url, init)' in sensitive_section())
     check('browser_fetch_transport',page_name,
           lambda: 'window.fetch && window.fetch.bind(window)' in text(page_name) and 'deps.webFetch' in public_section())
     check('public_get_without_credentials',bundle_name,
           lambda: all(x in public_section() for x in ('method: "GET"', 'credentials: "omit"', 'sender(url, init)'))
           and not re.search(r'Authorization|access_key|api_key|\bbody\s*:', public_section(), re.I))
     check('single_sensitive_request',bundle_name,
-          lambda: sensitive_section().count('deps.nativeFetch(url,') == 1 and 'method: "POST"' in sensitive_section())
-    check('page_sensitive_requires_native',page_name,
-          lambda: "return window.WsmConnection.connectStore(url.replace(/handshake$/, ''), options.body, deps)" in text(page_name)
-          and 'if (desktop) return window.WsmConnection.connectStore' not in text(page_name))
+          lambda: sensitive_section().count('sender(url, init)') == 1 and 'method: "POST"' in sensitive_section())
+    check('page_transport_selection_before_sensitive',page_name,
+          lambda: "return runTransportMatrix(url.replace(/handshake$/, ''))" in text(page_name)
+          and "if (!matrix.selected)" in text(page_name)
+          and text(page_name).count("await window.WsmConnection.connectStore(url.replace(/handshake$/, ''), options.body, deps)") == 1
+          and "measurePublic(site, 'webview'" in text(page_name)
+          and "measurePublic(site, 'native'" in text(page_name)
+          and 'window.WsmTransportMatrix' in text(bundle_name))
+    check('safe_report_allowlist',page_name,
+          lambda: all(x in text(page_name) for x in ("app_version:'2.3.0.159'", 'origin:origin', 'transport:record.transport',
+              'stage:record.stage', 'category:record.category', 'elapsed_ms:record.elapsed_ms', 'item.http_status = record.http_status'))
+          and 'navigator.clipboard.writeText(report)' in text(page_name))
     check('https_only',bundle_name,
           lambda: 'url.protocol !== "https:"' in url_section() and 'url.hostname !== HOST' in url_section())
     check('redirect_rejection',bundle_name,
-          lambda: 'maxRedirections: 0' in sensitive_section() and 'REDIRECT_REJECTED' in sensitive_section())
+          lambda: 'init.maxRedirections = 0' in sensitive_section() and 'REDIRECT_REJECTED' in sensitive_section() and '"error"' in sensitive_section())
     def page_logging_unchanged():
         current = text('wsm-app/dist/connect.html')
         canonical = (PROTECTED/'wsm-app/dist/connect.html').read_text(encoding='utf-8')

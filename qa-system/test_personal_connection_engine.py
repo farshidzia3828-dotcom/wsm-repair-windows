@@ -23,6 +23,13 @@ class ConnectionEngineTests(unittest.TestCase):
     def test_sensitive_once_and_cross_host_redirect_rejected(self):
         self.run_js("let calls=0;const body='test-private';await assert.rejects(e.connectStore('https://rointansupplement.ir',body,{isTauri:true,nativeFetch:async(u,i)=>{calls++;assert.equal(i.body,body);assert.equal(i.maxRedirections,0);return new Response(null,{status:307,headers:{location:'https://other.example/'}})}}),x=>x.category==='REDIRECT_REJECTED'&&!JSON.stringify(x).includes(body));assert.equal(calls,1)")
 
+    def test_explicit_webview_handshake_uses_one_request_and_blocks_redirect(self):
+        self.run_js("""
+let web=0,native=0;const secret='test-private';
+const deps={isTauri:true,transport:'webview',webFetch:async(u,i)=>{web++;assert.equal(i.method,'POST');assert.equal(i.body,secret);assert.equal(i.credentials,'omit');assert.equal(i.redirect,'error');return new Response(null,{status:307,headers:{location:'https://elsewhere.invalid/'}})},nativeFetch:async()=>{native++;throw Error('must not retry')}};
+await assert.rejects(e.connectStore('https://rointansupplement.ir',secret,deps),x=>x.category==='REDIRECT_REJECTED'&&!JSON.stringify(x).includes(secret));assert.equal(web,1);assert.equal(native,0);
+""")
+
     def test_sensitive_requires_native(self):
         self.run_js("let calls=0;await assert.rejects(e.connectStore('https://rointansupplement.ir','test',{isTauri:false,webFetch:()=>calls++}),x=>x.category==='NATIVE_UNAVAILABLE');assert.equal(calls,0)")
 
@@ -42,6 +49,21 @@ assert.deepEqual(e.redactDiagnostic({category:'HTTP_ERROR',httpStatus:403,body:p
 for(const status of [-1,600,3.14,'403'])assert.deepEqual(e.redactDiagnostic({category:'HTTP_ERROR',httpStatus:status}),{category:'HTTP_ERROR'});
 let calls=0;await assert.rejects(e.publicStoreTest('https://rointansupplement.ir',{isTauri:true,nativeFetch:async()=>{calls++;throw 'url not allowed on the configured scope: '+privateValue}}),x=>x.category==='SCOPE_DENIED'&&!JSON.stringify(x).includes(privateValue));assert.equal(calls,1);
 await assert.rejects(e.connectStore('https://rointansupplement.ir',privateValue,{isTauri:true,nativeFetch:async()=>({ok:false,status:403})}),x=>x.category==='HTTP_ERROR'&&x.httpStatus===403&&!JSON.stringify(x).includes(privateValue));
+""")
+
+    def test_transport_error_classes_are_safe_and_do_not_retry(self):
+        self.run_js("""
+const site='https://rointansupplement.ir', secret='unit-secret-only';
+for(const [thrown, category] of [
+ ['error sending request for url (https://example.invalid/?key='+secret+')','TRANSPORT_SEND_FAILURE'],
+ ['missing client-config header','IPC_CONTRACT_ERROR'],
+ ['invalid args `clientConfig` for command `fetch`: '+secret,'IPC_CONTRACT_ERROR'],
+ [new TypeError(secret),'CLIENT_TYPE_ERROR'],
+ [new Error(secret),'NETWORK_FAILURE']]) {
+ let calls=0;
+ await assert.rejects(e.publicStoreTest(site,{isTauri:true,nativeFetch:async()=>{calls++;throw thrown}}),x=>x.category===category&&!JSON.stringify(x).includes(secret));
+ assert.equal(calls,1);
+}
 """)
 
     def test_response_body_ipc_permission_is_not_hidden(self):
