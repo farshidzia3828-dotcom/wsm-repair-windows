@@ -79,6 +79,64 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def connection_version_audit(copy: Path, modules: Path, metadata: dict) -> dict:
+    """Read actual resolved lockfiles and installed build clients; never log URLs."""
+    import tomllib
+    copy, modules = Path(copy), Path(modules)
+    connection_lock = modules.parent / 'package-lock.json'
+    project_lock = copy / 'package-lock.json'
+    cargo_lock = copy / 'src-tauri/Cargo.lock'
+    dep = json.loads(connection_lock.read_text(encoding='utf-8'))['packages']
+    project = json.loads(project_lock.read_text(encoding='utf-8'))['packages']
+    cargo = tomllib.loads(cargo_lock.read_text(encoding='utf-8'))['package']
+    def node_version(packages, name):
+        value = packages['node_modules/'+name]['version']
+        if not isinstance(value, str) or not re.fullmatch(r'\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?', value):
+            raise ValueError('invalid version')
+        return value
+    def cargo_version(name):
+        locked = {p['version'] for p in cargo if p.get('name') == name}
+        resolved = {p['version'] for p in metadata.get('packages',[]) if p.get('name') == name}
+        if len(locked) != 1 or locked != resolved:
+            raise ValueError('inconsistent cargo resolution')
+        return next(iter(locked))
+    js_http = node_version(dep, '@tauri-apps/plugin-http')
+    js_api = node_version(dep, '@tauri-apps/api')
+    cli = node_version(project, '@tauri-apps/cli')
+    installed_http = json.loads((modules/'@tauri-apps/plugin-http/package.json').read_text(encoding='utf-8'))['version']
+    installed_api = json.loads((modules/'@tauri-apps/api/package.json').read_text(encoding='utf-8'))['version']
+    installed_cli = json.loads((copy/'node_modules/@tauri-apps/cli/package.json').read_text(encoding='utf-8'))['version']
+    rust_http = cargo_version('tauri-plugin-http')
+    rust_tauri = cargo_version('tauri')
+    compatible = js_http == rust_http == '2.10.0' and installed_http == js_http and installed_api == js_api and installed_cli == cli
+    return {'status':'PASS' if compatible else 'VERSION_MISMATCH', 'js_plugin_http':js_http,
+            'rust_plugin_http':rust_http, 'js_tauri_api':js_api, 'rust_tauri':rust_tauri, 'tauri_cli':cli,
+            'installed_js_plugin_http':installed_http, 'installed_js_tauri_api':installed_api, 'installed_tauri_cli':installed_cli,
+            'connection_package_lock_sha256':sha256_file(connection_lock),
+            'project_package_lock_sha256':sha256_file(project_lock), 'cargo_lock_sha256':sha256_file(cargo_lock)}
+
+
+def connection_capability_audit(copy: Path) -> dict:
+    """Verify the effective configured window and fixed-host scope, not runtime IPC."""
+    from personal_connection_overlay import API, SCOPE
+    from urllib.parse import urlsplit
+    config = json.loads((copy/'src-tauri/tauri.conf.json').read_text(encoding='utf-8-sig'))
+    cap = json.loads((copy/'src-tauri/capabilities/default.json').read_text(encoding='utf-8-sig'))
+    entries = [p for p in cap['permissions'] if isinstance(p,dict) and p.get('identifier') == 'http:default']
+    windows = [x.get('label') for x in config['app']['windows'] if isinstance(x,dict)]
+    urls = [entry['url'] for entry in entries[0]['allow']] if len(entries) == 1 else []
+    checks = {'main_window_configured':'main' in windows, 'main_in_capability':'main' in cap.get('windows',[]),
+              'default_capability_enabled':cap.get('identifier') == 'default' and 'default' in config['app']['security']['capabilities'],
+              'http_default_present':len(entries) == 1, 'scope_exact':entries == [{'identifier':'http:default','allow':SCOPE}],
+              'api_index_present':API in urls, 'handshake_present':API+'handshake' in urls,
+              'fixed_store_host':bool(urls) and all(urlsplit(u).scheme == 'https' and urlsplit(u).hostname == 'rointansupplement.ir' and urlsplit(u).path.startswith('/wp-json/wsm/v1/') for u in urls),
+              'external_host_structurally_excluded':bool(urls) and all(urlsplit(u).hostname == 'rointansupplement.ir' for u in urls),
+              'general_wildcard_absent':all(not u.startswith('https://*') for u in urls)}
+    return {'passed':all(checks.values()), 'capability_identifier':cap.get('identifier'), 'windows':cap.get('windows',[]),
+            'permission':'http:default', 'scope':urls, 'checks':checks,
+            'scope_note':'Structural check of configured patterns; not an observed native-runtime permission decision.'}
+
+
 SOURCE_MANIFEST_PREFIX = "source68/wp-store-manager/"
 
 
@@ -325,6 +383,11 @@ class Engine:
                 evidence["connection_overlay"] = audit
                 (self.evidence / "connection-overlay.json").write_text(
                     json.dumps(audit, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                capability = connection_capability_audit(self.copy)
+                (self.evidence / "capability-final-redacted.json").write_text(
+                    json.dumps(capability, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                if not capability['passed']:
+                    return self._blocked("COPY_SOURCE", problem="connection capability validation failed")
             except Exception as exc:  # fail closed; never continue with an unpatched build
                 return self._blocked("COPY_SOURCE", problem=f"connection overlay failed: {type(exc).__name__}")
         return self._ok("COPY_SOURCE", evidence=evidence)
@@ -543,6 +606,29 @@ class Engine:
                 metadata_report = {"error": f"{type(exc).__name__}: {exc}"}
         feature_report = None
         if self.connection_overlay_modules is not None:
+            version_path = self.evidence / 'version-audit.json'
+            try:
+                version_report = connection_version_audit(self.copy, self.connection_overlay_modules,
+                                                          json.loads(metadata.get('stdout') or ''))
+            except Exception as exc:
+                version_path.write_text(json.dumps({'status':'LOCK_AUDIT_FAILED','error_type':type(exc).__name__}, indent=2)+'\n', encoding='utf-8')
+                return self._blocked('FETCH_RUST', problem='LOCK_AUDIT_FAILED', evidence={'version_audit':str(version_path)})
+            version_path.write_text(json.dumps(version_report, indent=2)+'\n', encoding='utf-8')
+            if version_report['status'] != 'PASS':
+                return self._blocked('FETCH_RUST', problem='VERSION_MISMATCH', evidence={'version_audit':str(version_path)})
+            checks = []
+            for filename in ('test_personal_connection_engine.py','test_personal_transport_matrix.py'):
+                result = self._run_state('FETCH_RUST', [sys.executable, str(HERE / filename)], timeout=120)
+                checks.append({'test':filename,'passed':result.get('exit_code') == 0})
+            tests = {'passed':all(item['passed'] for item in checks), 'tests':checks,
+                     'scope':'Unit tests only; no live Windows network or credentials.'}
+            (self.evidence/'connection-engine-tests.json').write_text(json.dumps(tests,indent=2)+'\n',encoding='utf-8')
+            (self.evidence/'safe-error-contract.json').write_text(json.dumps({
+                'tests_passed':tests['passed'], 'raw_exception_recorded':False, 'raw_stack_recorded':False,
+                'public_diagnostic_only':True, 'request_started_when_unproven':'unknown',
+                'message_policy':'fixed allowlisted phrases only'},indent=2)+'\n',encoding='utf-8')
+            if not tests['passed']:
+                return self._blocked('FETCH_RUST', problem='connection engine tests failed')
             try:
                 from personal_connection_overlay import verify_resolved_http_features
                 if metadata is None:
@@ -571,11 +657,31 @@ class Engine:
                              evidence={"verdict": verdict, "failed": report.get("failed")})
 
     def state_tauri_build(self, attempt: int = 0) -> dict:
+        if self.connection_overlay_modules is not None:
+            import tomllib
+            try:
+                cargo = tomllib.loads((self.copy/'src-tauri/Cargo.toml').read_text(encoding='utf-8'))
+                binaries = cargo.get('bin',[])
+                main = (self.copy/'src-tauri/src/main.rs').read_text(encoding='utf-8')
+                library = (self.copy/'src-tauri/src/lib.rs').read_text(encoding='utf-8')
+                run_body = library.split('pub fn run()',1)[1]
+                valid = (cargo.get('lib',{}).get('name') == 'wsm_desktop_lib' and
+                         any(b.get('name') == 'wsm-desktop' and b.get('path') == 'src/main.rs' for b in binaries) and
+                         'wsm_desktop_lib::run();' in main and '.plugin(tauri_plugin_http::init())' in run_body)
+                if not valid: return self._blocked('TAURI_BUILD', problem='plugin registration or entrypoint missing')
+            except Exception as exc:
+                return self._blocked('TAURI_BUILD', problem=f'plugin registration verification failed: {type(exc).__name__}')
         command = ["npm", "run", "tauri", "build", "--", "--target", "x86_64-pc-windows-msvc", "--no-bundle"]
         result = self._run_state("TAURI_BUILD", command)
         exe = self.copy / "src-tauri" / "target" / "x86_64-pc-windows-msvc" / "release" / "wsm-desktop.exe"
         if result.get("exit_code") == 0 and exe.is_file():
             self.artifacts["executable"] = str(exe)
+            if self.connection_overlay_modules is not None:
+                registration = {'configured_bin':'wsm-desktop', 'main_calls':'wsm_desktop_lib::run',
+                                'registered_plugin':'tauri_plugin_http::init', 'build_passed':True,
+                                'executable_sha256':sha256_file(exe),
+                                'note':'Source/entrypoint and successful compilation; runtime invoke not independently observed.'}
+                (self.evidence/'plugin-registration.json').write_text(json.dumps(registration,indent=2)+'\n',encoding='utf-8')
             return self._ok("TAURI_BUILD", command=command, result=result, evidence={"executable": str(exe)})
         return self._blocked("TAURI_BUILD", command=command, result=result,
                              problem="production executable not produced", evidence={"expected": str(exe)})
@@ -620,7 +726,7 @@ class Engine:
         candidates = sorted(bundle_dir.rglob("*.exe")) if bundle_dir.is_dir() else []
         setup = next((item for item in candidates if "setup" in item.name.lower()), None) or (candidates[0] if candidates else None)
         if result.get("exit_code") == 0 and setup:
-            filename = ("WP-Store-Manager-Personal-Connection-Fix-Unsigned-Setup.exe"
+            filename = ("WP-Store-Manager-Personal-Connection-Diagnostic-Unsigned-Setup.exe"
                         if self.connection_overlay_modules is not None
                         else "WP-Store-Manager-Personal-Unsigned-Setup.exe")
             target = self.evidence / filename
@@ -890,6 +996,8 @@ class Engine:
         if status == PASS and required <= passed:
             status = ("PERSONAL_INSTALLER_READY_FOR_CONNECTION_TEST" if self.connection_overlay_modules is not None
                       else "PERSONAL_INSTALLER_READY_FOR_MANUAL_CLUB_TEST")
+        elif self.connection_overlay_modules is not None and status == BLOCKED and installer:
+            status = 'BLOCKED_TEST'
         self.final_status = status
         notice = self._write_notice(status)
         report = {
@@ -899,6 +1007,12 @@ class Engine:
             "source68": self.artifacts.get("source_hash_before"),
         }
         (self.evidence / "installer-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if self.connection_overlay_modules is not None:
+            lifecycle = {name:next((r['status'] for r in reversed(self.records) if r['state'] == name),'NOT_RUN')
+                         for name in ('TAURI_BUILD','STATIC_GATE','NSIS_BUNDLE','INSTALL','VERIFY_WEBVIEW2','LAUNCH','SMOKE_TEST','UNINSTALL','VERIFY_SOURCE')}
+            lifecycle.update({'native_public_get_runner':'NOT_RUN', 'native_public_get_note':'No real native network test was performed.',
+                              'pos':'MANUAL_REQUIRED','attendance':'MANUAL_REQUIRED','official_release':'BLOCKED'})
+            (self.evidence/'lifecycle-summary.json').write_text(json.dumps(lifecycle,indent=2)+'\n',encoding='utf-8')
         return notice
 
     def state_package_artifacts(self, attempt: int = 0) -> dict:
@@ -918,6 +1032,7 @@ class Engine:
             f"- Size (bytes): {installer.get('size', 'n/a')}",
             "- WebView2: provisioned by the embedded offline installer when missing.",
             f"- Main launch: {next((r['status'] for r in self.records if r['state'] == 'LAUNCH'), 'NOT_TESTED')}",
+            "- Connection must be tested on the club computer; this build does not prove connectivity.",
             "- POS: MANUAL_REQUIRED; Attendance: MANUAL_REQUIRED.",
             f"- CDP/9222 audit: {next((r['status'] for r in self.records if r['state'] == 'SMOKE_TEST'), 'NOT_TESTED')}",
             "- QA fixtures, mock APIs and visual-parity tooling are not included.",

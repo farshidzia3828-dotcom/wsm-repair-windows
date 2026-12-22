@@ -505,12 +505,24 @@ jobs:
             $status = (Get-Content $state -Raw | ConvertFrom-Json).status
             Add-Content $env:GITHUB_STEP_SUMMARY "`n`nEngine status: $status`n"
           }
+          $versions = Join-Path $env:BUILD_EVIDENCE 'version-audit.json'
+          if (Test-Path $versions) {
+            $v = Get-Content $versions -Raw | ConvertFrom-Json
+            Add-Content $env:GITHUB_STEP_SUMMARY "`nVersion audit: $($v.status); JS HTTP: $($v.js_plugin_http); Rust HTTP: $($v.rust_plugin_http); JS Tauri API: $($v.js_tauri_api); Rust Tauri: $($v.rust_tauri); CLI: $($v.tauri_cli).`n"
+            Add-Content $env:GITHUB_STEP_SUMMARY "`nLock SHA256: connection npm $($v.connection_package_lock_sha256); project npm $($v.project_package_lock_sha256); Cargo $($v.cargo_lock_sha256).`n"
+          }
+          $identity = Join-Path $env:BUILD_EVIDENCE 'installer-identity.json'
+          if (Test-Path $identity) {
+            $i = Get-Content $identity -Raw | ConvertFrom-Json
+            Add-Content $env:GITHUB_STEP_SUMMARY "`nInstaller: $([IO.Path]::GetFileName($i.path)); bytes: $($i.size); SHA256: $($i.sha256).`n"
+          }
+          Add-Content $env:GITHUB_STEP_SUMMARY "`nNative public GET on runner: NOT_RUN; connection on club computer: UNVERIFIED.`n"
 
       - name: Upload personal build evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: wp-store-manager-personal-connection-fix
+          name: wp-store-manager-personal-connection-diagnostic
           path: |
             personal-build-evidence/
             personal-build-evidence/**/*.stdout.log

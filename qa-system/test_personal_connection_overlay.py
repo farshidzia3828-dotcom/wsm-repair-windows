@@ -38,6 +38,62 @@ class OverlayTests(unittest.TestCase):
         with self.assertRaises(ValueError): target.overlay(self.copy,Path(DEPS))
         self.assertEqual(self.result['status'],'CONNECTION_OVERLAY_PREPARED')
 
+    def test_connection_window_capability_and_scope_configuration(self):
+        config=json.loads((self.copy/'src-tauri/tauri.conf.json').read_text(encoding='utf8'))
+        capability=json.loads((self.copy/'src-tauri/capabilities/default.json').read_text(encoding='utf8'))
+        self.assertEqual(config['app']['windows'][0]['label'],'main')
+        self.assertIn('default',config['app']['security']['capabilities'])
+        self.assertEqual(capability['identifier'],'default')
+        self.assertIn('main',capability['windows'])
+        rules=[p for p in capability['permissions'] if isinstance(p,dict) and p.get('identifier')=='http:default']
+        self.assertEqual(rules,[{'identifier':'http:default','allow':target.SCOPE}])
+        self.assertEqual([x['url'] for x in target.SCOPE],[target.API,target.API+'**',target.API+'handshake'])
+        self.assertTrue(all(x['url'].startswith('https://rointansupplement.ir/wp-json/wsm/v1/') for x in target.SCOPE))
+
+    def test_redacted_capability_audit_fails_for_external_scope(self):
+        report=build_engine.connection_capability_audit(self.copy)
+        self.assertTrue(report['passed']);self.assertTrue(report['checks']['main_in_capability'])
+        self.assertTrue(report['checks']['external_host_structurally_excluded'])
+        with tempfile.TemporaryDirectory(prefix='wsm-cap-audit-') as folder:
+            copy=Path(folder)/'copy';shutil.copytree(self.copy,copy)
+            path=copy/'src-tauri/capabilities/default.json';cap=json.loads(path.read_text(encoding='utf8'))
+            next(p for p in cap['permissions'] if isinstance(p,dict) and p.get('identifier')=='http:default')['allow'].append({'url':'https://outside.example/**'})
+            path.write_text(json.dumps(cap),encoding='utf8')
+            rejected=build_engine.connection_capability_audit(copy)
+            self.assertFalse(rejected['passed']);self.assertFalse(rejected['checks']['external_host_structurally_excluded'])
+
+    def test_real_lock_version_audit_and_mismatch(self):
+        with tempfile.TemporaryDirectory(prefix='wsm-version-audit-') as folder:
+            root=Path(folder);copy=root/'copy';modules=root/'deps/node_modules'
+            for p in (copy/'src-tauri',copy/'node_modules/@tauri-apps/cli',modules/'@tauri-apps/plugin-http',modules/'@tauri-apps/api'):
+                p.mkdir(parents=True)
+            versions={'@tauri-apps/plugin-http':'2.10.0','@tauri-apps/api':'2.13.0'}
+            (modules.parent/'package-lock.json').write_text(json.dumps({'packages':{'node_modules/'+n:{'version':v} for n,v in versions.items()}}),encoding='utf8')
+            for n,v in versions.items():(modules/n/'package.json').write_text(json.dumps({'version':v}),encoding='utf8')
+            (copy/'package-lock.json').write_text(json.dumps({'packages':{'node_modules/@tauri-apps/cli':{'version':'2.13.1'}}}),encoding='utf8')
+            (copy/'node_modules/@tauri-apps/cli/package.json').write_text(json.dumps({'version':'2.13.1'}),encoding='utf8')
+            lock=copy/'src-tauri/Cargo.lock';lock.write_text('version = 4\n[[package]]\nname = "tauri-plugin-http"\nversion = "2.10.0"\n[[package]]\nname = "tauri"\nversion = "2.13.0"\n',encoding='utf8')
+            metadata={'packages':[{'name':'tauri-plugin-http','version':'2.10.0','id':'http-id'},{'name':'tauri','version':'2.13.0','id':'tauri-id'}],
+                      'resolve':{'nodes':[{'id':'http-id','features':['rustls-tls','http2','charset','system-proxy']}]}}
+            report=build_engine.connection_version_audit(copy,modules,metadata)
+            self.assertEqual(report['status'],'PASS');self.assertEqual(report['rust_tauri'],'2.13.0')
+            self.assertEqual(report['cargo_lock_sha256'],hashlib.sha256(lock.read_bytes()).hexdigest())
+            def runner(command,cwd,timeout):
+                if command[0]=='cargo':return {'exit_code':0,'stdout':json.dumps(metadata) if command[1]=='metadata' else '', 'stderr':''}
+                result=subprocess.run(command,cwd=cwd,capture_output=True,text=True,timeout=timeout)
+                return {'exit_code':result.returncode,'stdout':result.stdout,'stderr':result.stderr}
+            engine=build_engine.Engine(target.PROTECTED,copy,root/'evidence',connection_overlay_modules=modules,runner=runner)
+            self.assertEqual(engine.state_fetch_rust()['status'],build_engine.PASS)
+            self.assertTrue(json.loads((root/'evidence/connection-engine-tests.json').read_text())['passed'])
+            self.assertTrue(json.loads((root/'evidence/safe-error-contract.json').read_text())['tests_passed'])
+            self.assertEqual(json.loads((root/'evidence/version-audit.json').read_text())['status'],'PASS')
+            lock.write_text(lock.read_text().replace('2.10.0','2.9.0'),encoding='utf8');metadata['packages'][0]['version']='2.9.0'
+            self.assertEqual(build_engine.connection_version_audit(copy,modules,metadata)['status'],'VERSION_MISMATCH')
+            blocked=engine.state_fetch_rust();self.assertEqual(blocked['status'],build_engine.BLOCKED);self.assertEqual(blocked['problem'],'VERSION_MISMATCH')
+            self.assertEqual(json.loads((root/'evidence/version-audit.json').read_text())['status'],'VERSION_MISMATCH')
+            metadata['packages'][0]['version']='2.10.0'
+            with self.assertRaises(ValueError):build_engine.connection_version_audit(copy,modules,metadata)
+
     def test_original_application_files_are_unchanged(self):
         dist = Path('wsm-app/dist')
         for name in ('index.html','desktop.html','sw.js','diagnostics.js','variable-products.js','assets/index-CGULLPG5.js'):
@@ -220,6 +276,21 @@ vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),ctx);const e=ctx.wind
                 target.verify_experimental_overlay(self.copy,self.result['audited_hashes'])
         finally:path.write_bytes(old)
 
+    def test_tauri_registration_checked_before_compilation(self):
+        with tempfile.TemporaryDirectory(prefix='wsm-entry-test-') as folder:
+            root=Path(folder);copy=root/'copy';shutil.copytree(self.copy,copy)
+            calls=[]
+            def runner(command,cwd,timeout):
+                calls.append(command)
+                exe=copy/'src-tauri/target/x86_64-pc-windows-msvc/release/wsm-desktop.exe'
+                exe.parent.mkdir(parents=True,exist_ok=True);exe.write_bytes(b'test-only')
+                return {'exit_code':0,'stdout':'','stderr':''}
+            engine=build_engine.Engine(target.PROTECTED,copy,root/'evidence',connection_overlay_modules=Path(DEPS),runner=runner)
+            self.assertEqual(engine.state_tauri_build()['status'],build_engine.PASS)
+            self.assertTrue(json.loads((root/'evidence/plugin-registration.json').read_text())['build_passed'])
+            main=copy/'src-tauri/src/main.rs';main.write_text('fn main() {}',encoding='utf8');calls.clear()
+            self.assertEqual(engine.state_tauri_build()['status'],build_engine.BLOCKED);self.assertEqual(calls,[])
+
     def test_real_tauri_cli_preserves_audited_manifest(self):
         modules=os.environ.get('WSM_PROJECT_TAURI_NODE_MODULES')
         if not modules:self.skipTest('actual project Tauri CLI dependencies not supplied')
@@ -249,7 +320,7 @@ vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),ctx);const e=ctx.wind
             engine=build_engine.Engine(target.PROTECTED,root/'copy',root/'evidence',connection_overlay_modules=Path(DEPS),
                  runner=lambda command,cwd,timeout:{'exit_code':0,'stdout':'','stderr':''})
             self.assertEqual(engine.state_nsis_bundle()['status'],build_engine.PASS)
-            self.assertEqual(Path(engine.installer['path']).name,'WP-Store-Manager-Personal-Connection-Fix-Unsigned-Setup.exe')
+            self.assertEqual(Path(engine.installer['path']).name,'WP-Store-Manager-Personal-Connection-Diagnostic-Unsigned-Setup.exe')
             self.assertEqual(engine.installer['sha256'],hashlib.sha256(b'test-only-not-an-executable').hexdigest())
             self.assertEqual(json.loads((root/'evidence/installer-identity.json').read_text()),engine.installer)
 
@@ -372,7 +443,7 @@ async function run(webOk,nativeOk,expected){
  const view=w.document.querySelector('#wsm-transport-results').textContent;assert(view.includes('WebView API:'));assert(view.includes('Native API:'));assert(view.includes('Transport: '+(expected||'none')));
  if(!expected)assert(w.document.querySelector('#wsm-status').textContent.includes('BOTH_TRANSPORTS_FAILED'));
  w.document.querySelector('#wsm-copy-report').click();await new Promise(r=>setTimeout(r,0));assert(copied);const report=JSON.parse(copied);assert.equal(report.length,3);
- for(const item of report){for(const key of Object.keys(item))assert(['app_version','origin','transport','stage','category','elapsed_ms','http_status'].includes(key));assert.equal(item.origin,'http://tauri.localhost');}
+ for(const item of report){for(const key of Object.keys(item))assert(['app_version','origin','transport','stage','category','elapsed_ms','http_status','error_name','safe_error_code','sanitized_message','request_started','response_received','plugin_available','tauri_runtime_available','capability_expected'].includes(key));assert.equal(item.origin,'http://tauri.localhost');if(item.transport==='native'&&item.stage==='public_get'){assert.equal(item.plugin_available,true);assert.equal(item.tauri_runtime_available,true);assert.equal(item.capability_expected,'main/default/http:default')}}
  for(const value of [secret,token]){assert(!copied.includes(value));assert(!view.includes(value));assert(!JSON.stringify(logs).includes(value));}d.window.close();
 }
 (async()=>{await run(true,true,'native');await run(true,false,'webview');await run(false,true,'native');await run(false,false,null)})().catch(e=>{console.error(e);process.exit(1)});

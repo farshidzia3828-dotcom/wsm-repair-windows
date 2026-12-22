@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 PROTECTED = (HERE.parent/'source68'/'wp-store-manager').resolve()
 EXPECTED = '7048ae25216273ba2b38305ab99ffbc166a7d6bd423f46abc5788d979151a654'
 API = 'https://rointansupplement.ir/wp-json/wsm/v1/'
-SCOPE = [{'url':API}, {'url':API+'handshake'}]
+SCOPE = [{'url':API}, {'url':API+'**'}, {'url':API+'handshake'}]
 AUDITED_FILES = ('wsm-app/dist/connect.html', 'wsm-app/dist/personal-connection-bundle.js',
                  'src-tauri/Cargo.toml', 'src-tauri/capabilities/default.json', 'src-tauri/src/lib.rs')
 
@@ -61,7 +61,7 @@ def overlay(copy: Path, node_modules: Path):
     injection = """      var transportReport = [];
       var reportNode = document.getElementById('wsm-transport-results');
       function displayMatrix(web, native, selected, handshake) {
-        var line = function (x) { return x.success ? 'موفق' : 'ناموفق (' + x.category + (x.http_status ? ' HTTP ' + x.http_status : '') + ')'; };
+        var line = function (x) { return x.success ? 'موفق' : 'ناموفق (' + x.category + (x.safe_error_code ? ' / ' + x.safe_error_code : '') + (x.http_status ? ' HTTP ' + x.http_status : '') + ')'; };
         reportNode.textContent = 'WebView API: ' + line(web) + '\\nNative API: ' + line(native) + '\\nTransport: ' + (selected || 'none') + '\\nHandshake: ' + (handshake || 'انجام نشده');
       }
       function addSafeRecord(record) {
@@ -70,6 +70,16 @@ def overlay(copy: Path, node_modules: Path):
         var item = {app_version:'2.3.0.159', origin:origin, transport:record.transport, stage:record.stage,
           category:record.category || (record.success ? 'OK' : 'NETWORK_FAILURE'), elapsed_ms:record.elapsed_ms};
         if (Number.isInteger(record.http_status)) item.http_status = record.http_status;
+        if (record.stage === 'public_get') {
+          item.request_started = 'unknown';
+          if (typeof record.response_received === 'boolean') item.response_received = record.response_received;
+          if (record.safe_error_code) { item.error_name = record.error_name; item.safe_error_code = record.safe_error_code; item.sanitized_message = record.sanitized_message; }
+          if (record.transport === 'native') {
+            item.plugin_available = typeof window.WsmNativeFetch === 'function';
+            item.tauri_runtime_available = !!(window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === 'function');
+            item.capability_expected = 'main/default/http:default';
+          }
+        }
         transportReport.push(item);
       }
       document.getElementById('wsm-copy-report').addEventListener('click', function () {

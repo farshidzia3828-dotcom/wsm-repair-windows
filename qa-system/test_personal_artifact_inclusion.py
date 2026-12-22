@@ -25,7 +25,7 @@ class ArtifactInclusionTests(unittest.TestCase):
         steps = workflow['jobs']['personal-build']['steps']
         upload = next(step for step in steps if step.get('name') == 'Upload personal build evidence')
         self.assertEqual(upload.get('if'), 'always()')
-        self.assertEqual(upload['with']['name'], 'wp-store-manager-personal-connection-fix')
+        self.assertEqual(upload['with']['name'], 'wp-store-manager-personal-connection-diagnostic')
         patterns = upload['with']['path']
         self.assertNotIn('!personal-build-evidence/*.exe', patterns)
         self.assertNotIn('!personal-build-evidence/**/*.exe', patterns)
@@ -33,7 +33,7 @@ class ArtifactInclusionTests(unittest.TestCase):
             work = Path(folder)
             evidence = work/'personal-build-evidence'
             evidence.mkdir()
-            exe = evidence/'WP-Store-Manager-Personal-Connection-Fix-Unsigned-Setup.exe'
+            exe = evidence/'WP-Store-Manager-Personal-Connection-Diagnostic-Unsigned-Setup.exe'
             exe.write_bytes(b'test-only-not-an-executable')
             (evidence/'install-wrapper.json').write_text('{"status":"failed-test-only"}', encoding='utf-8')
             js = """const glob=require(process.argv[1]+'/@actions/glob');

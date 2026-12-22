@@ -30,10 +30,32 @@ async function measurePublic(site, transport, sender, clock = Date.now) {
     const deps = transport === 'native' ? {isTauri:true, nativeFetch:sender} : {isTauri:false, webFetch:sender};
     const result = await engine.publicStoreTest(site, deps);
     record.success = true;
+    record.request_started = 'unknown';
+    record.response_received = true;
     record.http_status = result.response.status;
     record.namespace_routes_valid = true;
   } catch (error) {
     const safe = engine.redactDiagnostic(error);
+    record.request_started = 'unknown';
+    if (error && error.responseReceived === true) record.response_received = true;
+    // Only copy the fixed vocabulary produced by publicStoreTest, never the raw error.
+    const detail = error && error.publicDiagnostic;
+    if (detail) {
+      const allowed = {
+        TIMEOUT:'timeout', IPC_MISSING_CLIENT_CONFIG:'missing client-config header', IPC_INVALID_ARGS:'invalid args',
+        PERMISSION_OR_SCOPE_DENIED:'not allowed or forbidden', IPC_COMMAND_NOT_FOUND:'command not found',
+        PLUGIN_UNAVAILABLE:'plugin not initialized or not found', TRANSPORT_SEND_FAILURE:'failed to send request',
+        CERTIFICATE_MENTIONED:'certificate', TLS_MENTIONED:'tls', DNS_MENTIONED:'dns',
+        TIMEOUT_MENTIONED:'timeout', FETCH_FAILED:'failed to fetch', FETCH_TYPE_ERROR:'fetch type error', UNKNOWN_FAILURE:'unclassified error'
+      };
+      if (Object.hasOwn(allowed, detail.safe_error_code) && allowed[detail.safe_error_code] === detail.sanitized_message) {
+        record.safe_error_code = detail.safe_error_code;
+        record.sanitized_message = allowed[detail.safe_error_code];
+        record.error_name = ['String','TypeError','Error','Unknown'].includes(detail.error_name) ? detail.error_name : 'Unknown';
+        record.request_started = 'unknown'; // JS cannot establish that network dispatch occurred.
+        record.response_received = !!(error && error.responseReceived === true); // A JS response object reached the caller.
+      }
+    }
     record.category = safe.category === 'NETWORK_FAILURE' || safe.category === 'CLIENT_TYPE_ERROR' || safe.category === 'TRANSPORT_SEND_FAILURE'
       ? (transport === 'webview' ? 'WEBVIEW_FETCH_FAILURE' : 'NATIVE_TRANSPORT_FAILURE')
       : safe.category === 'INVALID_RESPONSE' ? 'API_RESPONSE_INVALID' : safe.category;
