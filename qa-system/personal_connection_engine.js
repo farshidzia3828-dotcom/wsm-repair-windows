@@ -22,7 +22,7 @@
       host === 'tauri.localhost' || host === 'localhost.tauri' || host.endsWith('.tauri.localhost');
   }
   function classifySafeError(error) {
-    const allowed = ['INVALID_URL','NATIVE_UNAVAILABLE','TIMEOUT','REDIRECT_REJECTED','HTTP_ERROR','INVALID_RESPONSE','NETWORK_FAILURE','SCOPE_DENIED','PERMISSION_DENIED','RESPONSE_READ_FAILURE','IPC_CONTRACT_ERROR','TRANSPORT_SEND_FAILURE','CLIENT_TYPE_ERROR'];
+    const allowed = ['INVALID_URL','NATIVE_UNAVAILABLE','TIMEOUT','REDIRECT_REJECTED','HTTP_ERROR','INVALID_RESPONSE','NETWORK_FAILURE','SCOPE_DENIED','PERMISSION_DENIED','RESPONSE_READ_FAILURE','IPC_CONTRACT_ERROR','TRANSPORT_SEND_FAILURE','CLIENT_TYPE_ERROR','HANDSHAKE_BAD_REQUEST','ACCESS_KEY_INVALID_OR_EXPIRED','ACCESS_KEY_OWNER_NOT_ALLOWED','SERVER_SECURITY_OR_WAF_BLOCK','HANDSHAKE_CONFLICT','HANDSHAKE_RATE_LIMITED_OR_IP_BLOCKED','SERVER_CRYPTO_UNAVAILABLE','SERVER_HANDSHAKE_FAILURE','NON_JSON_SERVER_RESPONSE','HANDSHAKE_REDIRECT_REJECTED','HANDSHAKE_TRANSPORT_FAILURE'];
     if (error && typeof error === 'object' && allowed.includes(error.category)) return error.category;
     const message = typeof error === 'string' ? error : (error && typeof error.message === 'string' ? error.message : '');
     if (/^error sending request for url \(/i.test(message)) return 'TRANSPORT_SEND_FAILURE';
@@ -35,7 +35,9 @@
   }
   function redactDiagnostic(error) {
     const category = classifySafeError(error), result = {category};
-    if (category === 'HTTP_ERROR' && error && Number.isInteger(error.httpStatus) && error.httpStatus >= 100 && error.httpStatus <= 599) result.httpStatus = error.httpStatus;
+    if (error && Number.isInteger(error.httpStatus) && error.httpStatus >= 100 && error.httpStatus <= 599) result.httpStatus = error.httpStatus;
+    const codes = ['wsm_invalid_key','wsm_ip_blocked','wsm_user_invalid','wsm_crypto_unavailable','wsm_device_schema_unavailable','wsm_bootstrap_random_failed','wsm_woo_missing'];
+    if (error && codes.includes(error.serverCode)) result.serverCode = error.serverCode;
     return result;
   }
   async function publicStoreTest(site, dependencies) {
@@ -98,14 +100,31 @@
         body,credentials:'omit',redirect:deps.transport === 'webview' ? 'error' : 'manual',signal:controller.signal};
       if (deps.transport !== 'webview') { init.maxRedirections=0; init.connectTimeout=Math.min(timeout,10000); }
       try { response = await Promise.race([sender(url, init), deadline]); }
-      catch (error) { throw {category:timedOut?'TIMEOUT':classifySafeError(error)}; }
+      catch (error) { throw {category:timedOut?'TIMEOUT':'HANDSHAKE_TRANSPORT_FAILURE'}; }
       if (timedOut) { try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {} throw {category:'TIMEOUT'}; }
       if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
         try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {}
-        throw {category:'REDIRECT_REJECTED'};
+        throw {category:'HANDSHAKE_REDIRECT_REJECTED',httpStatus:response.status};
       }
-      if (!response.ok) { try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {} throw {category:'HTTP_ERROR',httpStatus:response.status}; }
-      let payload; try { payload = await Promise.race([response.json(), deadline]); } catch (error) { const category = classifySafeError(error); throw {category:timedOut?'TIMEOUT':['PERMISSION_DENIED','RESPONSE_READ_FAILURE','IPC_CONTRACT_ERROR'].includes(category) ? category : 'INVALID_RESPONSE'}; }
+      if (!response.ok) {
+        const status = response.status;
+        let data, isJson = false;
+        try { data = await Promise.race([response.json(), deadline]); isJson = !!data && typeof data === 'object' && !Array.isArray(data); } catch (_) { /* Never retain response or exception text. */ }
+        const codes = ['wsm_invalid_key','wsm_ip_blocked','wsm_user_invalid','wsm_crypto_unavailable','wsm_device_schema_unavailable','wsm_bootstrap_random_failed','wsm_woo_missing'];
+        const serverCode = isJson && codes.includes(data.code) ? data.code : undefined;
+        let category = 'HTTP_ERROR';
+        if (status === 400) category = 'HANDSHAKE_BAD_REQUEST';
+        else if (status === 401 && serverCode === 'wsm_invalid_key') category = 'ACCESS_KEY_INVALID_OR_EXPIRED';
+        else if (status === 403 && serverCode === 'wsm_user_invalid') category = 'ACCESS_KEY_OWNER_NOT_ALLOWED';
+        else if (status === 403) category = 'SERVER_SECURITY_OR_WAF_BLOCK';
+        else if (status === 409) category = 'HANDSHAKE_CONFLICT';
+        else if (status === 429) category = 'HANDSHAKE_RATE_LIMITED_OR_IP_BLOCKED';
+        else if (status === 500 && serverCode === 'wsm_crypto_unavailable') category = 'SERVER_CRYPTO_UNAVAILABLE';
+        else if (!isJson) category = 'NON_JSON_SERVER_RESPONSE';
+        else if (status >= 500) category = 'SERVER_HANDSHAKE_FAILURE';
+        throw {category,httpStatus:status,serverCode};
+      }
+      let payload; try { payload = await Promise.race([response.json(), deadline]); } catch (error) { const category = classifySafeError(error); throw {category:timedOut?'TIMEOUT':['PERMISSION_DENIED','RESPONSE_READ_FAILURE','IPC_CONTRACT_ERROR'].includes(category) ? category : 'INVALID_RESPONSE',httpStatus:response.status}; }
       if (timedOut) throw {category:'TIMEOUT'};
       return {response:{ok:true,status:response.status},payload};
     } finally { clearTimeout(timer); }

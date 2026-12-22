@@ -57,8 +57,11 @@ def overlay(copy: Path, node_modules: Path):
                         'id="wsm-test-internet" type="button">تست API فروشگاه</button>')
     html = replace_once(html, "        lastSite = normalizeSite(siteInput.value);\n        return lastSite;",
       "        var rest;\n        try { rest = window.WsmConnection.normalizeStoreUrl(siteInput.value); }\n        catch (error) { throw new Error('نشانی فروشگاه معتبر نیست؛ نشانی HTTPS فروشگاه را وارد کنید.'); }\n        lastSite = {site: new URL(rest).origin, rest: rest};\n        return lastSite;")
+    html = replace_once(html, "        if (!accessKey) { setStatus('کلید دسترسی را وارد کنید.', 'error'); keyInput.focus(); return; }",
+      "        keyInfo = {key_present:!!accessKey, key_length:accessKey.length, key_format_valid:/^wsm_ak_[a-f0-9]{64}$/.test(accessKey)};\n        if (!keyInfo.key_format_valid) { transportReport = []; addSafeRecord({transport:'none',stage:'key_validation',category:'ACCESS_KEY_FORMAT_INVALID',elapsed_ms:0,keyInfo:keyInfo}); setStatus('قالب کلید معتبر نیست؛ کلید کامل را بررسی کنید.', 'error'); keyInput.focus(); return; }")
     anchor = '      function requestJson(url, options, timeoutMs) {\n'
     injection = """      var transportReport = [];
+      var keyInfo = null;
       var reportNode = document.getElementById('wsm-transport-results');
       function displayMatrix(web, native, selected, handshake) {
         var line = function (x) { return x.success ? 'موفق' : 'ناموفق (' + x.category + (x.safe_error_code ? ' / ' + x.safe_error_code : '') + (x.http_status ? ' HTTP ' + x.http_status : '') + ')'; };
@@ -70,6 +73,9 @@ def overlay(copy: Path, node_modules: Path):
         var item = {app_version:'2.3.0.159', origin:origin, transport:record.transport, stage:record.stage,
           category:record.category || (record.success ? 'OK' : 'NETWORK_FAILURE'), elapsed_ms:record.elapsed_ms};
         if (Number.isInteger(record.http_status)) item.http_status = record.http_status;
+        if (record.server_code) item.server_code = record.server_code;
+        if (record.request_id && /^[a-f0-9-]{32,36}$/.test(record.request_id)) item.request_id = record.request_id;
+        if (record.keyInfo) { item.key_present = !!record.keyInfo.key_present; item.key_length = record.keyInfo.key_length; item.key_format_valid = !!record.keyInfo.key_format_valid; }
         if (record.stage === 'public_get') {
           item.request_started = 'unknown';
           if (typeof record.response_received === 'boolean') item.response_received = record.response_received;
@@ -104,24 +110,31 @@ def overlay(copy: Path, node_modules: Path):
         var method = String(options.method || 'GET').toUpperCase();
         if (method === 'GET') return window.WsmConnection.publicStoreTest(url, deps);
         return runTransportMatrix(url.replace(/handshake$/, '')).then(async function (matrix) {
-          if (!matrix.selected) { addSafeRecord({transport:'none', stage:'selection', success:false, elapsed_ms:0, category:'BOTH_TRANSPORTS_FAILED'}); throw new Error('اتصال ممکن نیست. کد: BOTH_TRANSPORTS_FAILED'); }
+          if (!matrix.selected) { addSafeRecord({transport:'none', stage:'selection', success:false, elapsed_ms:0, category:'BOTH_TRANSPORTS_FAILED', keyInfo:keyInfo}); throw new Error('اتصال ممکن نیست. کد: BOTH_TRANSPORTS_FAILED'); }
           deps.transport = matrix.selected;
+          var idBytes = new Uint8Array(16); crypto.getRandomValues(idBytes);
+          var requestId = Array.from(idBytes, function (n) { return n.toString(16).padStart(2,'0'); }).join('');
           var started = Date.now();
           try {
             var result = await window.WsmConnection.connectStore(url.replace(/handshake$/, ''), options.body, deps);
             var envelope = result.payload || {};
             var data = envelope && envelope.data && typeof envelope.data === 'object' ? envelope.data : envelope;
-            if (!data || !data.token) throw {category:'INVALID_RESPONSE'};
-            addSafeRecord({transport:matrix.selected, stage:'handshake', success:true, elapsed_ms:Math.max(0,Date.now()-started), http_status:result.response.status});
-            displayMatrix(matrix.web, matrix.native, matrix.selected, 'موفق');
+            if (!data || !data.token) throw {category:'INVALID_RESPONSE',httpStatus:result.response.status};
+            addSafeRecord({transport:matrix.selected, stage:'handshake', success:true, elapsed_ms:Math.max(0,Date.now()-started), http_status:result.response.status, request_id:requestId, keyInfo:keyInfo});
+            displayMatrix(matrix.web, matrix.native, matrix.selected, 'موفق — شناسه محلی: ' + requestId);
             return result;
           } catch (error) {
             var safe = window.WsmConnection.redactDiagnostic(error);
-            var category = safe.category === 'HTTP_ERROR' ? 'HANDSHAKE_REJECTED' : safe.category === 'INVALID_RESPONSE' ? 'API_RESPONSE_INVALID' :
-              (safe.category === 'NETWORK_FAILURE' || safe.category === 'CLIENT_TYPE_ERROR' || safe.category === 'TRANSPORT_SEND_FAILURE') ? (matrix.selected === 'webview' ? 'WEBVIEW_FETCH_FAILURE' : 'NATIVE_TRANSPORT_FAILURE') : safe.category;
-            addSafeRecord({transport:matrix.selected, stage:'handshake', success:false, elapsed_ms:Math.max(0,Date.now()-started), category:category, http_status:safe.httpStatus});
-            displayMatrix(matrix.web, matrix.native, matrix.selected, 'ناموفق (' + category + ')');
-            throw new Error('اتصال امن ناموفق بود. کد: ' + category + (safe.httpStatus ? ' HTTP ' + safe.httpStatus : ''));
+            var category = safe.category === 'INVALID_RESPONSE' ? 'API_RESPONSE_INVALID' : safe.category;
+            var guidance = {ACCESS_KEY_INVALID_OR_EXPIRED:'کلید ممکن است نامعتبر، باطل یا منقضی باشد؛ کلید را در وردپرس بررسی کنید.',
+              ACCESS_KEY_OWNER_NOT_ALLOWED:'وضعیت و دسترسی مالک کلید را بررسی کنید.',
+              SERVER_SECURITY_OR_WAF_BLOCK:'سرور درخواست را رد کرد؛ تنظیمات امنیتی یا مجوزها را بررسی کنید.',
+              HANDSHAKE_RATE_LIMITED_OR_IP_BLOCKED:'محدودیت درخواست یا مسدودی موقت را بررسی کنید.',
+              SERVER_CRYPTO_UNAVAILABLE:'وضعیت رمزنگاری سرور را بررسی کنید.',
+              HANDSHAKE_TRANSPORT_FAILURE:'پاسخ HTTP در دسترس برنامه قرار نگرفت؛ علت انتقال را بررسی کنید.'};
+            addSafeRecord({transport:matrix.selected, stage:'handshake', success:false, elapsed_ms:Math.max(0,Date.now()-started), category:category, http_status:safe.httpStatus, server_code:safe.serverCode, request_id:requestId, keyInfo:keyInfo});
+            displayMatrix(matrix.web, matrix.native, matrix.selected, 'ناموفق (' + category + (safe.httpStatus ? ' HTTP ' + safe.httpStatus : '') + (safe.serverCode ? ' / ' + safe.serverCode : '') + ') — شناسه محلی: ' + requestId);
+            throw new Error('اتصال امن ناموفق بود. کد: ' + category + (safe.httpStatus ? ' HTTP ' + safe.httpStatus : '') + (safe.serverCode ? ' / ' + safe.serverCode : '') + ' — شناسه محلی: ' + requestId + (guidance[category] ? ' — ' + guidance[category] : ''));
           }
         });
 """

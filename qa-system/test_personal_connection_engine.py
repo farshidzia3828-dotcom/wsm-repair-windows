@@ -21,13 +21,13 @@ class ConnectionEngineTests(unittest.TestCase):
         self.run_js("let calls=0;await e.publicStoreTest('https://rointansupplement.ir',{isTauri:false,webFetch:async(u,i)=>{calls++;assert.equal(i.method,'GET');assert.equal(i.credentials,'omit');return new Response(JSON.stringify({namespace:'wsm/v1',routes:{}}))}});assert.equal(calls,1)")
 
     def test_sensitive_once_and_cross_host_redirect_rejected(self):
-        self.run_js("let calls=0;const body='test-private';await assert.rejects(e.connectStore('https://rointansupplement.ir',body,{isTauri:true,nativeFetch:async(u,i)=>{calls++;assert.equal(i.body,body);assert.equal(i.maxRedirections,0);return new Response(null,{status:307,headers:{location:'https://other.example/'}})}}),x=>x.category==='REDIRECT_REJECTED'&&!JSON.stringify(x).includes(body));assert.equal(calls,1)")
+        self.run_js("let calls=0;const body='test-private';await assert.rejects(e.connectStore('https://rointansupplement.ir',body,{isTauri:true,nativeFetch:async(u,i)=>{calls++;assert.equal(i.body,body);assert.equal(i.maxRedirections,0);return new Response(null,{status:307,headers:{location:'https://other.example/'}})}}),x=>x.category==='HANDSHAKE_REDIRECT_REJECTED'&&!JSON.stringify(x).includes(body));assert.equal(calls,1)")
 
     def test_explicit_webview_handshake_uses_one_request_and_blocks_redirect(self):
         self.run_js("""
 let web=0,native=0;const secret='test-private';
 const deps={isTauri:true,transport:'webview',webFetch:async(u,i)=>{web++;assert.equal(i.method,'POST');assert.equal(i.body,secret);assert.equal(i.credentials,'omit');assert.equal(i.redirect,'error');return new Response(null,{status:307,headers:{location:'https://elsewhere.invalid/'}})},nativeFetch:async()=>{native++;throw Error('must not retry')}};
-await assert.rejects(e.connectStore('https://rointansupplement.ir',secret,deps),x=>x.category==='REDIRECT_REJECTED'&&!JSON.stringify(x).includes(secret));assert.equal(web,1);assert.equal(native,0);
+await assert.rejects(e.connectStore('https://rointansupplement.ir',secret,deps),x=>x.category==='HANDSHAKE_REDIRECT_REJECTED'&&!JSON.stringify(x).includes(secret));assert.equal(web,1);assert.equal(native,0);
 """)
 
     def test_sensitive_requires_native(self):
@@ -48,7 +48,26 @@ assert.equal(e.classifySafeError('http.fetch not allowed on window local'),'PERM
 assert.deepEqual(e.redactDiagnostic({category:'HTTP_ERROR',httpStatus:403,body:privateValue}),{category:'HTTP_ERROR',httpStatus:403});
 for(const status of [-1,600,3.14,'403'])assert.deepEqual(e.redactDiagnostic({category:'HTTP_ERROR',httpStatus:status}),{category:'HTTP_ERROR'});
 let calls=0;await assert.rejects(e.publicStoreTest('https://rointansupplement.ir',{isTauri:true,nativeFetch:async()=>{calls++;throw 'url not allowed on the configured scope: '+privateValue}}),x=>x.category==='SCOPE_DENIED'&&!JSON.stringify(x).includes(privateValue));assert.equal(calls,1);
-await assert.rejects(e.connectStore('https://rointansupplement.ir',privateValue,{isTauri:true,nativeFetch:async()=>({ok:false,status:403})}),x=>x.category==='HTTP_ERROR'&&x.httpStatus===403&&!JSON.stringify(x).includes(privateValue));
+await assert.rejects(e.connectStore('https://rointansupplement.ir',privateValue,{isTauri:true,nativeFetch:async()=>({ok:false,status:403})}),x=>x.category==='SERVER_SECURITY_OR_WAF_BLOCK'&&x.httpStatus===403&&!JSON.stringify(x).includes(privateValue));
+""")
+
+    def test_handshake_response_mapping_and_redaction(self):
+        self.run_js("""
+const site='https://rointansupplement.ir', secret='only-unit-secret', mk=(code)=>JSON.stringify({code,message:secret,data:{status:401}});
+for(const [status,body,category,code] of [
+ [400,mk('unknown'),'HANDSHAKE_BAD_REQUEST',undefined],
+ [401,mk('wsm_invalid_key'),'ACCESS_KEY_INVALID_OR_EXPIRED','wsm_invalid_key'],
+ [401,mk('unknown'),'HTTP_ERROR',undefined],
+ [403,mk('wsm_user_invalid'),'ACCESS_KEY_OWNER_NOT_ALLOWED','wsm_user_invalid'],
+ [403,'<html>'+secret+'</html>','SERVER_SECURITY_OR_WAF_BLOCK',undefined],
+ [409,mk('untrusted'),'HANDSHAKE_CONFLICT',undefined],
+ [429,mk('wsm_ip_blocked'),'HANDSHAKE_RATE_LIMITED_OR_IP_BLOCKED','wsm_ip_blocked'],
+ [500,mk('wsm_crypto_unavailable'),'SERVER_CRYPTO_UNAVAILABLE','wsm_crypto_unavailable'],
+ [500,mk('wsm_device_schema_unavailable'),'SERVER_HANDSHAKE_FAILURE','wsm_device_schema_unavailable'],
+ [500,'<html>'+secret+'</html>','NON_JSON_SERVER_RESPONSE',undefined]]) {
+ let sends=0;await assert.rejects(e.connectStore(site,secret,{isTauri:true,nativeFetch:async(u,i)=>{sends++;assert.equal(i.method,'POST');assert.equal(i.headers['Content-Type'],'application/json');assert.equal(i.credentials,'omit');assert.equal(i.maxRedirections,0);return new Response(body,{status})}}),x=>{const safe=e.redactDiagnostic(x);assert.equal(safe.category,category);assert.equal(safe.httpStatus,status);assert.equal(safe.serverCode,code);assert(!JSON.stringify(safe).includes(secret));return true});assert.equal(sends,1);
+}
+await assert.rejects(e.connectStore(site,secret,{isTauri:true,nativeFetch:async()=>{throw Error(secret)}}),x=>x.category==='HANDSHAKE_TRANSPORT_FAILURE'&&!JSON.stringify(x).includes(secret));
 """)
 
     def test_transport_error_classes_are_safe_and_do_not_retry(self):

@@ -617,7 +617,7 @@ class Engine:
             if version_report['status'] != 'PASS':
                 return self._blocked('FETCH_RUST', problem='VERSION_MISMATCH', evidence={'version_audit':str(version_path)})
             checks = []
-            for filename in ('test_personal_connection_engine.py','test_personal_transport_matrix.py'):
+            for filename in ('test_personal_connection_engine.py','test_personal_transport_matrix.py','test_personal_handshake_contract.py'):
                 result = self._run_state('FETCH_RUST', [sys.executable, str(HERE / filename)], timeout=120)
                 checks.append({'test':filename,'passed':result.get('exit_code') == 0})
             tests = {'passed':all(item['passed'] for item in checks), 'tests':checks,
@@ -625,7 +625,7 @@ class Engine:
             (self.evidence/'connection-engine-tests.json').write_text(json.dumps(tests,indent=2)+'\n',encoding='utf-8')
             (self.evidence/'safe-error-contract.json').write_text(json.dumps({
                 'tests_passed':tests['passed'], 'raw_exception_recorded':False, 'raw_stack_recorded':False,
-                'public_diagnostic_only':True, 'request_started_when_unproven':'unknown',
+                'handshake_server_codes':'allowlisted only', 'request_started_when_unproven':'unknown',
                 'message_policy':'fixed allowlisted phrases only'},indent=2)+'\n',encoding='utf-8')
             if not tests['passed']:
                 return self._blocked('FETCH_RUST', problem='connection engine tests failed')
@@ -726,7 +726,7 @@ class Engine:
         candidates = sorted(bundle_dir.rglob("*.exe")) if bundle_dir.is_dir() else []
         setup = next((item for item in candidates if "setup" in item.name.lower()), None) or (candidates[0] if candidates else None)
         if result.get("exit_code") == 0 and setup:
-            filename = ("WP-Store-Manager-Personal-Connection-Diagnostic-Unsigned-Setup.exe"
+            filename = ("WP-Store-Manager-Personal-Handshake-Diagnostic-Unsigned-Setup.exe"
                         if self.connection_overlay_modules is not None
                         else "WP-Store-Manager-Personal-Unsigned-Setup.exe")
             target = self.evidence / filename
