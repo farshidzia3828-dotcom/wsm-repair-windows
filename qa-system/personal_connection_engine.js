@@ -4,6 +4,7 @@
   else root.WsmConnection = factory();
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
+  const responseDiagnostic = require('./handshake_response_diagnostic.js');
   const HOST = 'rointansupplement.ir';
   const API = '/wp-json/wsm/v1/';
   function normalizeStoreUrl(input) {
@@ -23,7 +24,8 @@
   }
   function classifySafeError(error) {
     const allowed = ['INVALID_URL','NATIVE_UNAVAILABLE','TIMEOUT','REDIRECT_REJECTED','HTTP_ERROR','INVALID_RESPONSE','NETWORK_FAILURE','SCOPE_DENIED','PERMISSION_DENIED','RESPONSE_READ_FAILURE','IPC_CONTRACT_ERROR','TRANSPORT_SEND_FAILURE','CLIENT_TYPE_ERROR','HANDSHAKE_BAD_REQUEST','ACCESS_KEY_INVALID_OR_EXPIRED','ACCESS_KEY_OWNER_NOT_ALLOWED','SERVER_SECURITY_OR_WAF_BLOCK','HANDSHAKE_CONFLICT','HANDSHAKE_RATE_LIMITED_OR_IP_BLOCKED','SERVER_CRYPTO_UNAVAILABLE','SERVER_HANDSHAKE_FAILURE','NON_JSON_SERVER_RESPONSE','HANDSHAKE_REDIRECT_REJECTED','HANDSHAKE_TRANSPORT_FAILURE'];
-    if (error && typeof error === 'object' && allowed.includes(error.category)) return error.category;
+    const detailed = ['ACCESS_KEY_INVALID_REVOKED_OR_EXPIRED','IP_TEMPORARILY_BLOCKED','SERVER_WOOCOMMERCE_UNAVAILABLE','SERVER_AUTHORIZATION_REJECTED','SERVER_SECURITY_OR_WAF_RESPONSE','EMPTY_SERVER_RESPONSE','MALFORMED_JSON_SUCCESS_RESPONSE','MALFORMED_SUCCESS_SCHEMA','UNKNOWN_SAFE_SERVER_ERROR','TIMEOUT_WAITING_FOR_RESPONSE_HEADERS','TIMEOUT_READING_RESPONSE_BODY','TRANSPORT_OUTCOME_UNKNOWN_NO_RESPONSE'];
+    if (error && typeof error === 'object' && (allowed.includes(error.category) || detailed.includes(error.category))) return error.category;
     const message = typeof error === 'string' ? error : (error && typeof error.message === 'string' ? error.message : '');
     if (/^error sending request for url \(/i.test(message)) return 'TRANSPORT_SEND_FAILURE';
     if (error && typeof error === 'object' && error.name === 'TypeError') return 'CLIENT_TYPE_ERROR';
@@ -90,6 +92,7 @@
   async function connectStore(site, body, dependencies) {
     const url = normalizeStoreUrl(site) + 'handshake', deps = dependencies || {};
     const sender = deps.transport === 'webview' ? deps.webFetch : (deps.isTauri ? deps.nativeFetch : undefined);
+    const observe = typeof deps.observe === 'function' ? deps.observe : () => {};
     if (typeof sender !== 'function') throw {category:deps.transport === 'webview' ? 'NETWORK_FAILURE' : 'NATIVE_UNAVAILABLE'};
     const timeout = Number.isFinite(deps.timeout) ? Math.max(100, Math.min(30000, deps.timeout)) : 15000;
     const controller = new AbortController(); let timedOut = false, timer;
@@ -99,12 +102,34 @@
       const init = {method:'POST',headers:{Accept:'application/json','Content-Type':'application/json'},
         body,credentials:'omit',redirect:deps.transport === 'webview' ? 'error' : 'manual',signal:controller.signal};
       if (deps.transport !== 'webview') { init.maxRedirections=0; init.connectTimeout=Math.min(timeout,10000); }
+      observe('H04_REQUEST_CREATED',{});
+      observe('H05_REQUEST_DISPATCHED',{});
       try { response = await Promise.race([sender(url, init), deadline]); }
-      catch (error) { throw {category:timedOut?'TIMEOUT':'HANDSHAKE_TRANSPORT_FAILURE'}; }
-      if (timedOut) { try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {} throw {category:'TIMEOUT'}; }
+      catch (error) { if (!timedOut) observe('TRANSPORT_INVOCATION_RETURNED',{}); throw {category:timedOut?(deps.handshakeDiagnostics?'TIMEOUT_WAITING_FOR_RESPONSE_HEADERS':'TIMEOUT'):(deps.handshakeDiagnostics?'TRANSPORT_OUTCOME_UNKNOWN_NO_RESPONSE':'HANDSHAKE_TRANSPORT_FAILURE')}; }
+      observe('H06_RESPONSE_HEADERS_RECEIVED',{http_status:response.status});
+      if (timedOut) { try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {} throw deps.handshakeDiagnostics ? {category:'TIMEOUT_READING_RESPONSE_BODY',httpStatus:response.status} : {category:'TIMEOUT'}; }
       if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+        let sameHost = null;
+        try { const value = response.headers && response.headers.get('location'); if (value) sameHost = new URL(value,url).hostname === new URL(url).hostname; } catch (_) {}
+        observe('REDIRECT_DETECTED',{redirect_host_same:sameHost});
         try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {}
         throw {category:'HANDSHAKE_REDIRECT_REJECTED',httpStatus:response.status};
+      }
+      if (deps.handshakeDiagnostics) {
+        const status = response.status;
+        let bodyText;
+        try { bodyText = await Promise.race([response.text(), deadline]); }
+        catch (_) { throw {category:timedOut?'TIMEOUT_READING_RESPONSE_BODY':'RESPONSE_READ_FAILURE',httpStatus:status}; }
+        if (timedOut) throw {category:'TIMEOUT_READING_RESPONSE_BODY',httpStatus:status};
+        observe('H07_RESPONSE_BODY_RECEIVED',{});
+        const contentType = response.headers && typeof response.headers.get === 'function' ? response.headers.get('content-type') : '';
+        const diagnostic = responseDiagnostic.classifyResponse(status,contentType,bodyText);
+        if (diagnostic.json_parse_result !== 'NOT_ATTEMPTED') observe('H08_JSON_PARSE_COMPLETED',{json_parse_result:diagnostic.json_parse_result});
+        observe('H09_RESPONSE_CLASSIFIED',diagnostic);
+        if (!response.ok || !diagnostic.schema_valid) throw {category:diagnostic.diagnostic_category,httpStatus:status,serverCode:diagnostic.wp_error_code};
+        observe('H10_SUCCESS_SCHEMA_VALIDATED',{});
+        let payload; try { payload = JSON.parse(bodyText); } catch (_) { throw {category:'MALFORMED_JSON_SUCCESS_RESPONSE',httpStatus:status}; }
+        return {response:{ok:true,status},payload,handshakeDiagnostic:diagnostic};
       }
       if (!response.ok) {
         const status = response.status;
@@ -129,5 +154,5 @@
       return {response:{ok:true,status:response.status},payload};
     } finally { clearTimeout(timer); }
   }
-  return Object.freeze({normalizeStoreUrl,detectRuntime,publicStoreTest,connectStore,classifySafeError,redactDiagnostic});
+  return Object.freeze({normalizeStoreUrl,detectRuntime,publicStoreTest,connectStore,classifySafeError,redactDiagnostic,classifyHandshakeSchema:responseDiagnostic.classifySchema});
 });

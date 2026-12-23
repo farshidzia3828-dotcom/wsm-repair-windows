@@ -52,7 +52,7 @@ def overlay(copy: Path, node_modules: Path):
     html = replace_once(original, '  <script>\n    (function () {',
                         '  <script src="./personal-connection-bundle.js"></script>\n  <script>\n    (function () {')
     html = re.sub(r'\bbusy\b', 'requestInFlight', html)
-    html = replace_once(html, '<div class="status" id="wsm-status"', '<pre id="wsm-transport-results" aria-live="polite"></pre><button id="wsm-copy-report" type="button">کپی گزارش امن</button><div class="status" id="wsm-status"')
+    html = replace_once(html, '<div class="status" id="wsm-status"', '<section><h2>گزارش دقیق اتصال امن</h2><pre id="wsm-secure-report" aria-live="polite"></pre><button id="wsm-save-report" type="button">ذخیره گزارش امن</button><button id="wsm-manual-again" type="button">تلاش مجدد دستی</button></section><pre id="wsm-transport-results" aria-live="polite"></pre><button id="wsm-copy-report" type="button">کپی گزارش امن</button><div class="status" id="wsm-status"')
     html = replace_once(html, 'id="wsm-test-internet" type="button">تست اینترنت</button>',
                         'id="wsm-test-internet" type="button">تست API فروشگاه</button>')
     html = replace_once(html, "        lastSite = normalizeSite(siteInput.value);\n        return lastSite;",
@@ -62,6 +62,80 @@ def overlay(copy: Path, node_modules: Path):
     anchor = '      function requestJson(url, options, timeoutMs) {\n'
     injection = """      var transportReport = [];
       var keyInfo = null;
+      var secureAttempt = null;
+      var publicCache = null;
+      var secureStart = 0;
+      var secureNode = document.getElementById('wsm-secure-report');
+      var stages = ['H00_INPUT_RECEIVED','H01_INPUT_VALIDATED','H02_PREFLIGHT_STARTED','H03_PREFLIGHT_COMPLETED','H04_REQUEST_CREATED','H05_REQUEST_DISPATCHED','H06_RESPONSE_HEADERS_RECEIVED','H07_RESPONSE_BODY_RECEIVED','H08_JSON_PARSE_COMPLETED','H09_RESPONSE_CLASSIFIED','H10_SUCCESS_SCHEMA_VALIDATED','H11_UI_TRANSITION_ATTEMPTED','H12_COMPLETED'];
+      function secureText() { return JSON.stringify(secureAttempt || {}, null, 2); }
+      function secureRender() {
+        if (!secureAttempt) return;
+        secureAttempt.elapsed_ms = Math.max(0, Date.now()-secureStart);
+        var verdict = secureAttempt.network_dispatch_confirmed === true ? 'ارسال شبکه تأیید شد' : secureAttempt.network_dispatch_confirmed === false ? 'درخواست به transport تحویل نشد' : 'تلاش برای ارسال انجام شد، اما لایه فعلی ارسال شبکه را تأیید نمی‌کند';
+        var messages = {ACCESS_KEY_INVALID_REVOKED_OR_EXPIRED:'سرور کلید دسترسی را نامعتبر، باطل یا منقضی تشخیص داد.',ACCESS_KEY_OWNER_NOT_ALLOWED:'مالک کلید برای استفاده از برنامه مجاز یا فعال نیست.',IP_TEMPORARILY_BLOCKED:'سرور این اتصال را موقتاً محدود کرده است.',SERVER_CRYPTO_UNAVAILABLE:'سرویس رمزنگاری لازم در سرور در دسترس نیست.',SERVER_WOOCOMMERCE_UNAVAILABLE:'WooCommerce یا سرویس لازم فروشگاه در سرور آماده نیست.',SERVER_SECURITY_OR_WAF_RESPONSE:'پاسخ امنیتی غیر JSON دریافت شد؛ بررسی امنیت سرور لازم است.',TRANSPORT_OUTCOME_UNKNOWN_NO_RESPONSE:'تلاش برای ارسال انجام شد اما پاسخی در دسترس برنامه قرار نگرفت.',MALFORMED_SUCCESS_SCHEMA:'سرور پاسخ موفق داد، اما ساختار پاسخ با قرارداد برنامه سازگار نبود.',HANDSHAKE_BOOTSTRAP_SUCCESS:'اتصال امن برقرار شد؛ ورود کارمند را ادامه دهید.'};
+        secureAttempt.safe_message = messages[secureAttempt.diagnostic_category] || 'گزارش امن را برای بررسی نگه دارید.';
+        secureNode.textContent = 'شناسه تلاش: ' + secureAttempt.request_id + '\\nتست عمومی سایت: ' + secureAttempt.public_preflight + '\\nاتصال امن: ' + secureAttempt.handshake + '\\nمسیر اتصال: ' + secureAttempt.transport + '\\n' + verdict + '\\nآخرین مرحله موفق: ' + secureAttempt.last_successful_stage + '\\nمرحله شکست: ' + (secureAttempt.failed_stage || '—') + '\\nHTTP: ' + (secureAttempt.http_status || '—') + '\\nنوع پاسخ: ' + secureAttempt.content_type_category + '\\nکد امن سرور: ' + (secureAttempt.wp_error_code || '—') + '\\nدسته: ' + (secureAttempt.diagnostic_category || '—') + '\\nساختار: ' + secureAttempt.schema_category + '\\nاقدام: ' + secureAttempt.safe_message + '\\n' + secureText();
+      }
+      function secureBegin() {
+        var bytes = new Uint8Array(16); crypto.getRandomValues(bytes);
+        secureStart = Date.now();
+        secureAttempt = {app_version:'2.3.0.159', diagnostic_version:'1', request_id:Array.from(bytes,function(x){return x.toString(16).padStart(2,'0');}).join(''), public_preflight:'NOT_RUN', handshake:'NOT_STARTED', transport:'none', current_stage:null, last_successful_stage:null, failed_stage:null, request_created:false, transport_invocation_started:false, transport_invocation_returned:false, network_dispatch_confirmed:false, response_received:false, http_status:null, content_type_category:'UNKNOWN', redirect_detected:false, redirect_host_same:null, json_parse_result:'NOT_ATTEMPTED', wp_error_code:null, schema_category:'NO_RESPONSE', schema_valid:false, missing_field_count:0, ui_transition_attempted:false, ui_transition_success:'unknown', diagnostic_category:null};
+        secureAdvance('H00_INPUT_RECEIVED',{});
+      }
+      function secureAdvance(stage, data) {
+        if (!secureAttempt) return;
+        if (stage === 'TRANSPORT_INVOCATION_RETURNED') { secureAttempt.transport_invocation_returned = true; secureRender(); return; }
+        if (stage === 'REDIRECT_DETECTED') { secureAttempt.redirect_detected = true; secureAttempt.redirect_host_same = data.redirect_host_same === true ? true : data.redirect_host_same === false ? false : null; secureRender(); return; }
+        var next = stages.indexOf(stage), previous = stages.indexOf(secureAttempt.current_stage);
+        if (next < 0 || next <= previous) return;
+        if (stage === 'H05_REQUEST_DISPATCHED' && !secureAttempt.request_created) return;
+        if (stage === 'H06_RESPONSE_HEADERS_RECEIVED' && !secureAttempt.transport_invocation_started) return;
+        if (stage === 'H07_RESPONSE_BODY_RECEIVED' && !secureAttempt.response_received) return;
+        if (stage === 'H08_JSON_PARSE_COMPLETED' && previous < stages.indexOf('H07_RESPONSE_BODY_RECEIVED')) return;
+        if (stage === 'H09_RESPONSE_CLASSIFIED' && previous < stages.indexOf('H07_RESPONSE_BODY_RECEIVED')) return;
+        if (stage === 'H10_SUCCESS_SCHEMA_VALIDATED' && previous < stages.indexOf('H09_RESPONSE_CLASSIFIED')) return;
+        if (stage === 'H11_UI_TRANSITION_ATTEMPTED' && previous < stages.indexOf('H10_SUCCESS_SCHEMA_VALIDATED')) return;
+        if (stage === 'H12_COMPLETED' && !secureAttempt.ui_transition_attempted) return;
+        if (stage === 'H06_RESPONSE_HEADERS_RECEIVED' && (!data || !Number.isInteger(data.http_status) || data.http_status < 100 || data.http_status > 599)) return;
+        secureAttempt.current_stage = stage; secureAttempt.last_successful_stage = stage;
+        if (stage === 'H04_REQUEST_CREATED') secureAttempt.request_created = true;
+        if (stage === 'H05_REQUEST_DISPATCHED') { secureAttempt.transport_invocation_started = true; secureAttempt.network_dispatch_confirmed = 'unknown'; }
+        if (stage === 'H06_RESPONSE_HEADERS_RECEIVED') { secureAttempt.transport_invocation_returned = true; secureAttempt.response_received = true; secureAttempt.network_dispatch_confirmed = true; secureAttempt.http_status = data.http_status; }
+        if (stage === 'H11_UI_TRANSITION_ATTEMPTED') secureAttempt.ui_transition_attempted = true;
+        if (stage === 'H08_JSON_PARSE_COMPLETED' && ['SUCCESS','FAILURE','NOT_ATTEMPTED'].includes(data.json_parse_result)) secureAttempt.json_parse_result = data.json_parse_result;
+        if (stage === 'H09_RESPONSE_CLASSIFIED') {
+          if (['JSON_DECLARED','JSON_DETECTED','HTML_DECLARED','HTML_DETECTED','TEXT','EMPTY','UNKNOWN'].includes(data.content_type_category)) secureAttempt.content_type_category = data.content_type_category;
+          if (['BOOTSTRAP_LOGIN_REQUIRED','PERSONAL_LOGIN_READY','WP_REST_ERROR','MALFORMED_SUCCESS','UNKNOWN_JSON','NON_JSON','NO_RESPONSE'].includes(data.schema_category)) secureAttempt.schema_category = data.schema_category;
+          if (['wsm_invalid_key','wsm_user_invalid','wsm_ip_blocked','wsm_crypto_unavailable','wsm_woo_missing','wsm_client_id_invalid','wsm_device_blocked','wsm_device_pending','wsm_device_unavailable','wsm_device_schema_unavailable','wsm_bootstrap_random_failed','wsm_signing_key_failed','rest_invalid_param','rest_missing_callback_param','WP_ERROR_UNKNOWN'].includes(data.wp_error_code)) secureAttempt.wp_error_code = data.wp_error_code;
+          if (typeof data.diagnostic_category === 'string' && /^[A-Z_]{3,64}$/.test(data.diagnostic_category)) secureAttempt.diagnostic_category = data.diagnostic_category;
+          secureAttempt.schema_valid = data.schema_valid === true;
+          if (Number.isInteger(data.missing_field_count) && data.missing_field_count >= 0 && data.missing_field_count < 10) secureAttempt.missing_field_count = data.missing_field_count;
+        }
+        secureRender();
+      }
+      function secureFail(category) {
+        if (!secureAttempt) return;
+        secureAttempt.handshake = 'FAIL';
+        secureAttempt.failed_stage = stages[Math.min(stages.indexOf(secureAttempt.current_stage)+1,stages.length-1)];
+        if (category === 'PREFLIGHT_FAILURE') { secureAttempt.failed_stage = 'H03_PREFLIGHT_COMPLETED'; secureAttempt.last_successful_stage = 'H02_PREFLIGHT_STARTED'; }
+        if (category === 'HANDSHAKE_UI_TRANSITION_FAILURE') secureAttempt.failed_stage = 'H11_UI_TRANSITION_ATTEMPTED';
+        if (secureAttempt.current_stage === 'H09_RESPONSE_CLASSIFIED') { secureAttempt.failed_stage = 'H09_RESPONSE_CLASSIFIED'; secureAttempt.last_successful_stage = secureAttempt.json_parse_result === 'NOT_ATTEMPTED' ? 'H07_RESPONSE_BODY_RECEIVED' : 'H08_JSON_PARSE_COMPLETED'; }
+        if (category === 'HANDSHAKE_REDIRECT_REJECTED') secureAttempt.failed_stage = 'H09_RESPONSE_CLASSIFIED';
+        secureAttempt.diagnostic_category = category;
+        if (category === 'HANDSHAKE_REDIRECT_REJECTED') secureAttempt.redirect_detected = true;
+        secureRender();
+      }
+      document.getElementById('wsm-save-report').addEventListener('click',function(){
+        if (!secureAttempt) return;
+        var url = null, link = null;
+        try {
+          var blob = new Blob([secureText()],{type:'application/json'}); link = document.createElement('a');
+          url = URL.createObjectURL(blob); link.href=url; link.download='wsm-handshake-diagnostic-'+secureAttempt.request_id+'.json';
+          document.body.appendChild(link); link.click(); setStatus('گزارش امن برای ذخیره آماده شد.', 'ok');
+        } catch (_) { setStatus('ذخیره گزارش امن انجام نشد.', 'error'); }
+        finally { if (link) link.remove(); if (url) URL.revokeObjectURL(url); }
+      });
+      document.getElementById('wsm-manual-again').addEventListener('click',function(){ if (!requestInFlight) form.requestSubmit(); });
       var reportNode = document.getElementById('wsm-transport-results');
       function displayMatrix(web, native, selected, handshake) {
         var line = function (x) { return x.success ? 'موفق' : 'ناموفق (' + x.category + (x.safe_error_code ? ' / ' + x.safe_error_code : '') + (x.http_status ? ' HTTP ' + x.http_status : '') + ')'; };
@@ -89,11 +163,12 @@ def overlay(copy: Path, node_modules: Path):
         transportReport.push(item);
       }
       document.getElementById('wsm-copy-report').addEventListener('click', function () {
-        var report = JSON.stringify(transportReport);
-        if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') { setStatus('کپی امن در این محیط در دسترس نیست.', 'error'); return; }
+        var report = secureText();
+        if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') { var field = document.createElement('textarea'); field.value = report; document.body.appendChild(field); field.select(); var copied = false; try { copied = document.execCommand('copy'); } catch (_) {} field.remove(); setStatus(copied ? 'گزارش امن کپی شد.' : 'کپی امن در این محیط در دسترس نیست.', copied ? 'ok' : 'error'); return; }
         navigator.clipboard.writeText(report).then(function () { setStatus('گزارش امن کپی شد.', 'ok'); }, function () { setStatus('کپی گزارش امن ناموفق بود.', 'error'); });
       });
       async function runTransportMatrix(site) {
+        if (publicCache && publicCache.site === site && Date.now()-publicCache.time < 60000) { displayMatrix(publicCache.result.web, publicCache.result.native, publicCache.result.selected, 'انجام نشده'); return publicCache.result; }
         transportReport = [];
         var web = await window.WsmTransportMatrix.measurePublic(site, 'webview', window.fetch && window.fetch.bind(window));
         addSafeRecord(web);
@@ -101,7 +176,9 @@ def overlay(copy: Path, node_modules: Path):
         addSafeRecord(native);
         var selected = window.WsmTransportMatrix.selectTransport(web, native);
         displayMatrix(web, native, selected, 'انجام نشده');
-        return {web:web, native:native, selected:selected};
+        var result = {web:web, native:native, selected:selected};
+        if (selected) publicCache = {site:site,time:Date.now(),result:result};
+        return result;
       }
       function requestJson(url, options, timeoutMs) {
         options = options || {};
@@ -109,23 +186,31 @@ def overlay(copy: Path, node_modules: Path):
         var deps = {isTauri:desktop, nativeFetch:window.WsmNativeFetch, webFetch:window.fetch && window.fetch.bind(window), timeout:timeoutMs};
         var method = String(options.method || 'GET').toUpperCase();
         if (method === 'GET') return window.WsmConnection.publicStoreTest(url, deps);
+        secureAttempt.public_preflight = 'IN_PROGRESS'; secureAdvance('H02_PREFLIGHT_STARTED',{});
         return runTransportMatrix(url.replace(/handshake$/, '')).then(async function (matrix) {
-          if (!matrix.selected) { addSafeRecord({transport:'none', stage:'selection', success:false, elapsed_ms:0, category:'BOTH_TRANSPORTS_FAILED', keyInfo:keyInfo}); throw new Error('اتصال ممکن نیست. کد: BOTH_TRANSPORTS_FAILED'); }
+          secureAttempt.public_preflight = matrix.selected ? 'PASS' : 'FAIL'; secureAdvance('H03_PREFLIGHT_COMPLETED',{});
+          if (!matrix.selected) { secureFail('PREFLIGHT_FAILURE'); addSafeRecord({transport:'none', stage:'selection', success:false, elapsed_ms:0, category:'BOTH_TRANSPORTS_FAILED', keyInfo:keyInfo}); throw new Error('اتصال ممکن نیست. کد: BOTH_TRANSPORTS_FAILED'); }
           deps.transport = matrix.selected;
-          var idBytes = new Uint8Array(16); crypto.getRandomValues(idBytes);
-          var requestId = Array.from(idBytes, function (n) { return n.toString(16).padStart(2,'0'); }).join('');
+          secureAttempt.transport = matrix.selected; secureAttempt.handshake = 'IN_PROGRESS';
+          deps.observe = secureAdvance;
+          deps.handshakeDiagnostics = true;
+          var requestId = secureAttempt.request_id;
           var started = Date.now();
           try {
             var result = await window.WsmConnection.connectStore(url.replace(/handshake$/, ''), options.body, deps);
             var envelope = result.payload || {};
             var data = envelope && envelope.data && typeof envelope.data === 'object' ? envelope.data : envelope;
-            if (!data || !data.token) throw {category:'INVALID_RESPONSE',httpStatus:result.response.status};
+            var schema = window.WsmConnection.classifyHandshakeSchema(data);
+            if (!schema.schema_valid) throw {category:'INVALID_RESPONSE',httpStatus:result.response.status};
             addSafeRecord({transport:matrix.selected, stage:'handshake', success:true, elapsed_ms:Math.max(0,Date.now()-started), http_status:result.response.status, request_id:requestId, keyInfo:keyInfo});
+            secureAttempt.handshake = 'SUCCESS'; secureRender();
             displayMatrix(matrix.web, matrix.native, matrix.selected, 'موفق — شناسه محلی: ' + requestId);
             return result;
           } catch (error) {
             var safe = window.WsmConnection.redactDiagnostic(error);
             var category = safe.category === 'INVALID_RESPONSE' ? 'API_RESPONSE_INVALID' : safe.category;
+            if (!secureAttempt.transport_invocation_started) category = 'HANDSHAKE_NOT_DISPATCHED';
+            secureFail(category);
             var guidance = {ACCESS_KEY_INVALID_OR_EXPIRED:'کلید ممکن است نامعتبر، باطل یا منقضی باشد؛ کلید را در وردپرس بررسی کنید.',
               ACCESS_KEY_OWNER_NOT_ALLOWED:'وضعیت و دسترسی مالک کلید را بررسی کنید.',
               SERVER_SECURITY_OR_WAF_BLOCK:'سرور درخواست را رد کرد؛ تنظیمات امنیتی یا مجوزها را بررسی کنید.',
@@ -139,6 +224,11 @@ def overlay(copy: Path, node_modules: Path):
         });
 """
     html = replace_once(html, anchor, injection)
+    html = replace_once(html, "      form.addEventListener('submit', function (event) {\n        event.preventDefault();\n        if (requestInFlight) return;\n        var target;\n        try { target = currentTarget(); }\n        catch (error) { setStatus(error.message || 'نشانی سایت معتبر نیست.', 'error'); return; }", "      form.addEventListener('submit', function (event) {\n        event.preventDefault();\n        if (requestInFlight) return;\n        secureBegin();\n        var target;\n        try { target = currentTarget(); }\n        catch (error) { secureFail('INPUT_INVALID'); setStatus('نشانی سایت معتبر نیست.', 'error'); return; }")
+    html = replace_once(html, "if (!keyInfo.key_format_valid) { transportReport = [];", "if (!keyInfo.key_format_valid) { secureFail('INPUT_INVALID'); transportReport = [];")
+    html = replace_once(html, "        var info = platformInfo();", "        secureAdvance('H01_INPUT_VALIDATED',{});\n        keyInput.value = '';\n        var info = platformInfo();")
+    html = replace_once(html, "            throw new Error('اطلاعات اتصال در حافظهٔ برنامه ذخیره نشد. دسترسی ذخیره‌سازی WebView را بررسی و دوباره تلاش کنید.');", "            secureFail('HANDSHAKE_UI_TRANSITION_FAILURE'); throw new Error('اطلاعات اتصال در حافظه برنامه ذخیره نشد.');")
+    html = replace_once(html, "          location.replace(destination);", "          secureAdvance('H11_UI_TRANSITION_ATTEMPTED',{});\n          try { location.replace(destination); secureAdvance('H12_COMPLETED',{}); } catch (_) { secureAttempt.ui_transition_success = false; secureFail('HANDSHAKE_UI_TRANSITION_FAILURE'); throw new Error('انتقال به مرحله بعد انجام نشد.'); }")
     html = replace_once(html, "          redirect: 'follow'", "          redirect: 'error'")
     start = html.index("      testInternetButton.addEventListener('click', function () {")
     end = html.index("      form.addEventListener('submit', function (event) {", start)

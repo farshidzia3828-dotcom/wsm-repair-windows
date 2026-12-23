@@ -433,7 +433,7 @@ async function run(webOk,nativeOk,expected){
  w.console={time(){},timeEnd(){},info(...a){logs.push(a)},error(...a){logs.push(a)}};
  Object.defineProperty(w.navigator,'clipboard',{value:{writeText:async s=>{copied=s}}});w.__TAURI_INTERNALS__={invoke:async()=>{throw Error('unexpected')}};
  const send=(name,works)=>async(url,init)=>{assert.equal(init.credentials,'omit');if(init.method==='GET'){gets.push(name);assert.equal(init.body,undefined);if(!works)throw Error(secret);return new Response(JSON.stringify({namespace:'wsm/v1',routes:{}}));}
-  posts.push(name);assert.equal(name,expected);assert.equal(JSON.parse(init.body).access_key,secret);assert.equal(init.redirect,name==='webview'?'error':'manual');if(name==='native')assert.equal(init.maxRedirections,0);return new Response(JSON.stringify({token,login_required:true,device_id:0}));};
+  posts.push(name);assert.equal(name,expected);assert.equal(JSON.parse(init.body).access_key,secret);assert.equal(init.redirect,name==='webview'?'error':'manual');if(name==='native')assert.equal(init.maxRedirections,0);return new Response(JSON.stringify({token,refresh_token:token,signing_key:'',login_required:true,device_id:0}));};
  w.fetch=send('webview',webOk);w.eval(bundle);w.WsmNativeFetch=send('native',nativeOk);
  w.eval([...w.document.querySelectorAll('script:not([src])')].map(x=>x.textContent).find(x=>x.includes('function requestJson')));
  assert(w.WsmTransportMatrix);w.document.querySelector('#wsm-site').value='rointansupplement.ir/wsm-connect';w.document.querySelector('#wsm-key').value=secret;
@@ -442,8 +442,7 @@ async function run(webOk,nativeOk,expected){
  assert.deepEqual(gets,['webview','native']);assert.deepEqual(posts,expected?[expected]:[]);
  const view=w.document.querySelector('#wsm-transport-results').textContent;assert(view.includes('WebView API:'));assert(view.includes('Native API:'));assert(view.includes('Transport: '+(expected||'none')));
  if(!expected)assert(w.document.querySelector('#wsm-status').textContent.includes('BOTH_TRANSPORTS_FAILED'));
- w.document.querySelector('#wsm-copy-report').click();await new Promise(r=>setTimeout(r,0));assert(copied);const report=JSON.parse(copied);assert.equal(report.length,3);
- for(const item of report){for(const key of Object.keys(item))assert(['app_version','origin','transport','stage','category','elapsed_ms','http_status','error_name','safe_error_code','sanitized_message','request_started','response_received','plugin_available','tauri_runtime_available','capability_expected','request_id','key_present','key_length','key_format_valid','server_code'].includes(key));assert.equal(item.origin,'http://tauri.localhost');if(item.transport==='native'&&item.stage==='public_get'){assert.equal(item.plugin_available,true);assert.equal(item.tauri_runtime_available,true);assert.equal(item.capability_expected,'main/default/http:default')}}
+ w.document.querySelector('#wsm-copy-report').click();await new Promise(r=>setTimeout(r,0));assert(copied);const report=JSON.parse(copied);assert.equal(report.public_preflight,expected?'PASS':'FAIL');assert.equal(report.transport,expected||'none');assert.match(report.request_id,/^[a-f0-9]{32}$/);assert.equal(report.network_dispatch_confirmed,!!expected);assert.equal(report.response_received,!!expected);
  for(const value of [secret,token]){assert(!copied.includes(value));assert(!view.includes(value));assert(!JSON.stringify(logs).includes(value));}d.window.close();
 }
 (async()=>{await run(true,true,'native');await run(true,false,'webview');await run(false,true,'native');await run(false,false,null)})().catch(e=>{console.error(e);process.exit(1)});
@@ -467,8 +466,8 @@ w.eval([...w.document.querySelectorAll('script:not([src])')].map(x=>x.textConten
 const input=w.document.querySelector('#wsm-key'),form=w.document.querySelector('#wsm-connect-form'),button=w.document.querySelector('#wsm-connect');const submit=()=>form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
 (async()=>{for(const invalid of ['', 'bad-key', key.slice(0,12)+'\u200b'+key.slice(12)]){input.value=invalid;submit();assert.equal(gets,0);assert.equal(posts,0);assert(w.document.querySelector('#wsm-status').textContent.includes('قالب کلید'));}
  input.value='  '+key+'  ';submit();const end=Date.now()+2000;while(button.disabled){if(Date.now()>end)throw Error('timeout');await new Promise(r=>setTimeout(r,5))}assert.equal(gets,1);assert.equal(posts,1);
- const status=w.document.querySelector('#wsm-status').textContent;assert(status.includes('ACCESS_KEY_INVALID_OR_EXPIRED'));assert(status.includes('HTTP 401'));assert(status.includes('wsm_invalid_key'));assert(status.includes('شناسه محلی'));
- w.document.querySelector('#wsm-copy-report').click();await new Promise(r=>setTimeout(r,0));const records=JSON.parse(copied),h=records.find(x=>x.stage==='handshake');assert.equal(h.server_code,'wsm_invalid_key');assert.equal(h.http_status,401);assert.equal(h.key_length,71);assert.equal(h.key_present,true);assert.equal(h.key_format_valid,true);assert.match(h.request_id,/^[a-f0-9]{32}$/);
+ const status=w.document.querySelector('#wsm-status').textContent;assert(status.includes('ACCESS_KEY_INVALID_REVOKED_OR_EXPIRED'));assert(status.includes('HTTP 401'));assert(status.includes('wsm_invalid_key'));assert(status.includes('شناسه محلی'));
+ w.document.querySelector('#wsm-copy-report').click();await new Promise(r=>setTimeout(r,0));const h=JSON.parse(copied);assert.equal(h.wp_error_code,'wsm_invalid_key');assert.equal(h.http_status,401);assert.equal(h.public_preflight,'PASS');assert.equal(h.handshake,'FAIL');assert.equal(h.network_dispatch_confirmed,true);assert.match(h.request_id,/^[a-f0-9]{32}$/);
  for(const x of [key,leak]){assert(!copied.includes(x));assert(!status.includes(x));assert(!JSON.stringify(logs).includes(x))}d.window.close()})().catch(e=>{console.error(e);d.window.close();process.exit(1)});
 '''
         dist=self.copy/'wsm-app/dist'
