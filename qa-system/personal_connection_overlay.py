@@ -52,7 +52,7 @@ def overlay(copy: Path, node_modules: Path):
     html = replace_once(original, '  <script>\n    (function () {',
                         '  <script src="./personal-connection-bundle.js"></script>\n  <script>\n    (function () {')
     html = re.sub(r'\bbusy\b', 'requestInFlight', html)
-    html = replace_once(html, '<div class="status" id="wsm-status"', '<section><h2>گزارش دقیق اتصال امن</h2><pre id="wsm-secure-report" aria-live="polite"></pre><button id="wsm-save-report" type="button">ذخیره گزارش امن</button><button id="wsm-manual-again" type="button">تلاش مجدد دستی</button></section><pre id="wsm-transport-results" aria-live="polite"></pre><button id="wsm-copy-report" type="button">کپی گزارش امن</button><div class="status" id="wsm-status"')
+    html = replace_once(html, '<div class="status" id="wsm-status"', '<section><h2>گزارش دقیق اتصال امن</h2><pre id="wsm-secure-report" aria-live="polite"></pre><button id="wsm-save-report" type="button">ذخیره گزارش امن</button><button id="wsm-manual-again" type="button">تلاش مجدد دستی</button><label>بررسی نسخه گزارش <input id="wsm-report-import" type="file" accept="application/json"></label><span id="wsm-report-version"></span></section><pre id="wsm-transport-results" aria-live="polite"></pre><button id="wsm-copy-report" type="button">کپی گزارش امن</button><div class="status" id="wsm-status"')
     html = replace_once(html, 'id="wsm-test-internet" type="button">تست اینترنت</button>',
                         'id="wsm-test-internet" type="button">تست API فروشگاه</button>')
     html = replace_once(html, "        lastSite = normalizeSite(siteInput.value);\n        return lastSite;",
@@ -73,13 +73,16 @@ def overlay(copy: Path, node_modules: Path):
         secureAttempt.elapsed_ms = Math.max(0, Date.now()-secureStart);
         var verdict = secureAttempt.network_dispatch_confirmed === true ? 'ارسال شبکه تأیید شد' : secureAttempt.network_dispatch_confirmed === false ? 'درخواست به transport تحویل نشد' : 'تلاش برای ارسال انجام شد، اما لایه فعلی ارسال شبکه را تأیید نمی‌کند';
         var messages = {ACCESS_KEY_INVALID_REVOKED_OR_EXPIRED:'سرور کلید دسترسی را نامعتبر، باطل یا منقضی تشخیص داد.',ACCESS_KEY_OWNER_NOT_ALLOWED:'مالک کلید برای استفاده از برنامه مجاز یا فعال نیست.',IP_TEMPORARILY_BLOCKED:'سرور این اتصال را موقتاً محدود کرده است.',SERVER_CRYPTO_UNAVAILABLE:'سرویس رمزنگاری لازم در سرور در دسترس نیست.',SERVER_WOOCOMMERCE_UNAVAILABLE:'WooCommerce یا سرویس لازم فروشگاه در سرور آماده نیست.',SERVER_SECURITY_OR_WAF_RESPONSE:'پاسخ امنیتی غیر JSON دریافت شد؛ بررسی امنیت سرور لازم است.',TRANSPORT_OUTCOME_UNKNOWN_NO_RESPONSE:'تلاش برای ارسال انجام شد اما پاسخی در دسترس برنامه قرار نگرفت.',MALFORMED_SUCCESS_SCHEMA:'سرور پاسخ موفق داد، اما ساختار پاسخ با قرارداد برنامه سازگار نبود.',HANDSHAKE_BOOTSTRAP_SUCCESS:'اتصال امن برقرار شد؛ ورود کارمند را ادامه دهید.'};
-        secureAttempt.safe_message = messages[secureAttempt.diagnostic_category] || 'گزارش امن را برای بررسی نگه دارید.';
-        secureNode.textContent = 'شناسه تلاش: ' + secureAttempt.request_id + '\\nتست عمومی سایت: ' + secureAttempt.public_preflight + '\\nاتصال امن: ' + secureAttempt.handshake + '\\nمسیر اتصال: ' + secureAttempt.transport + '\\n' + verdict + '\\nآخرین مرحله موفق: ' + secureAttempt.last_successful_stage + '\\nمرحله شکست: ' + (secureAttempt.failed_stage || '—') + '\\nHTTP: ' + (secureAttempt.http_status || '—') + '\\nنوع پاسخ: ' + secureAttempt.content_type_category + '\\nکد امن سرور: ' + (secureAttempt.wp_error_code || '—') + '\\nدسته: ' + (secureAttempt.diagnostic_category || '—') + '\\nساختار: ' + secureAttempt.schema_category + '\\nاقدام: ' + secureAttempt.safe_message + '\\n' + secureText();
+        secureAttempt.safe_message = secureAttempt.diagnostic_category === 'PREFLIGHT_FAILURE' ? 'هیچ مسیر عمومی موفق نبود؛ handshake انجام نشد. جزئیات هر مسیر را بررسی کنید.' : messages[secureAttempt.diagnostic_category] || 'گزارش امن را برای بررسی نگه دارید.';
+        function routeLine(label, route) { return label + ': ' + (!route ? 'NOT_ATTEMPTED' : ('در دسترس: ' + (route.available ? 'بله' : 'خیر') + ' / ' + route.error_category + ' / ' + route.preflight_stage + ' / ' + route.elapsed_ms + ' ms / HTTP ' + (route.http_status || '—') + (route.source === 'cache' ? ' / نتیجه ثبت‌شده قبلی' : ''))); }
+        var choiceMessages = {BOTH_FAILED:'هیچ‌یک از دو مسیر عمومی موفق نشد؛ handshake اجرا نشد.', NO_TRANSPORT_AVAILABLE:'هیچ مسیر اتصال عمومی در دسترس نبود؛ handshake اجرا نشد.', PREFLIGHT_INTERNAL_ERROR:'بررسی داخلی یک یا هر دو مسیر کامل نشد؛ گزارش امن را بررسی کنید.', WEBVIEW_FAILED_NATIVE_SELECTED:'WebView ناموفق بود؛ Native انتخاب شد.', NATIVE_FAILED_WEBVIEW_SELECTED:'Native ناموفق بود؛ WebView انتخاب شد.', BOTH_SUCCEEDED_NATIVE_PREFERRED:'هر دو مسیر عمومی موفق بودند؛ Native انتخاب شد.', NATIVE_SELECTED:'مسیر Native انتخاب شد.', WEBVIEW_SELECTED:'مسیر WebView انتخاب شد.'};
+        var routeDetails = routeLine('WebView API',secureAttempt.preflight_webview) + '\\n' + routeLine('Native API',secureAttempt.preflight_native) + '\\nنتیجه انتخاب: ' + secureAttempt.preflight_selection_reason + '\\n' + (choiceMessages[secureAttempt.preflight_selection_reason] || '') + '\\n';
+        secureNode.textContent = routeDetails + 'شناسه تلاش: ' + secureAttempt.request_id + '\\nتست عمومی سایت: ' + secureAttempt.public_preflight + '\\nاتصال امن: ' + secureAttempt.handshake + '\\nمسیر اتصال: ' + secureAttempt.transport + '\\n' + verdict + '\\nآخرین مرحله موفق: ' + secureAttempt.last_successful_stage + '\\nمرحله شکست: ' + (secureAttempt.failed_stage || '—') + '\\nHTTP: ' + (secureAttempt.http_status || '—') + '\\nنوع پاسخ: ' + secureAttempt.content_type_category + '\\nکد امن سرور: ' + (secureAttempt.wp_error_code || '—') + '\\nدسته: ' + (secureAttempt.diagnostic_category || '—') + '\\nساختار: ' + secureAttempt.schema_category + '\\nاقدام: ' + secureAttempt.safe_message + '\\n' + secureText();
       }
       function secureBegin() {
         var bytes = new Uint8Array(16); crypto.getRandomValues(bytes);
         secureStart = Date.now();
-        secureAttempt = {app_version:'2.3.0.159', diagnostic_version:'1', request_id:Array.from(bytes,function(x){return x.toString(16).padStart(2,'0');}).join(''), public_preflight:'NOT_RUN', handshake:'NOT_STARTED', transport:'none', current_stage:null, last_successful_stage:null, failed_stage:null, request_created:false, transport_invocation_started:false, transport_invocation_returned:false, network_dispatch_confirmed:false, response_received:false, http_status:null, content_type_category:'UNKNOWN', redirect_detected:false, redirect_host_same:null, json_parse_result:'NOT_ATTEMPTED', wp_error_code:null, schema_category:'NO_RESPONSE', schema_valid:false, missing_field_count:0, ui_transition_attempted:false, ui_transition_success:'unknown', diagnostic_category:null};
+        secureAttempt = {app_version:'2.3.0.159', diagnostic_version:'2', request_id:Array.from(bytes,function(x){return x.toString(16).padStart(2,'0');}).join(''), public_preflight:'NOT_RUN', preflight_attempt_order:[], preflight_attempt_count:0, preflight_total_elapsed_ms:0, preflight_selection_reason:'NO_TRANSPORT_AVAILABLE', preflight_cache_used:false, preflight_webview:null, preflight_native:null, selected_transport:'none', handshake:'NOT_STARTED', transport:'none', current_stage:null, last_successful_stage:null, failed_stage:null, request_created:false, transport_invocation_started:false, transport_invocation_returned:false, network_dispatch_confirmed:false, response_received:false, http_status:null, content_type_category:'UNKNOWN', redirect_detected:false, redirect_host_same:null, json_parse_result:'NOT_ATTEMPTED', wp_error_code:null, schema_category:'NO_RESPONSE', schema_valid:false, missing_field_count:0, ui_transition_attempted:false, ui_transition_success:'unknown', diagnostic_category:null};
         secureAdvance('H00_INPUT_RECEIVED',{});
       }
       function secureAdvance(stage, data) {
@@ -115,7 +118,7 @@ def overlay(copy: Path, node_modules: Path):
       }
       function secureFail(category) {
         if (!secureAttempt) return;
-        secureAttempt.handshake = 'FAIL';
+        secureAttempt.handshake = category === 'PREFLIGHT_FAILURE' ? 'NOT_STARTED' : 'FAIL';
         secureAttempt.failed_stage = stages[Math.min(stages.indexOf(secureAttempt.current_stage)+1,stages.length-1)];
         if (category === 'PREFLIGHT_FAILURE') { secureAttempt.failed_stage = 'H03_PREFLIGHT_COMPLETED'; secureAttempt.last_successful_stage = 'H02_PREFLIGHT_STARTED'; }
         if (category === 'HANDSHAKE_UI_TRANSITION_FAILURE') secureAttempt.failed_stage = 'H11_UI_TRANSITION_ATTEMPTED';
@@ -136,6 +139,12 @@ def overlay(copy: Path, node_modules: Path):
         finally { if (link) link.remove(); if (url) URL.revokeObjectURL(url); }
       });
       document.getElementById('wsm-manual-again').addEventListener('click',function(){ if (!requestInFlight) form.requestSubmit(); });
+      document.getElementById('wsm-report-import').addEventListener('change',function(event){
+        var input = event.target, file = input.files && input.files[0], result = document.getElementById('wsm-report-version');
+        if (!file || file.size > 65536) { result.textContent = 'INVALID_REPORT'; input.value = ''; return; }
+        var reader = new FileReader(); reader.onload = function(){ try { result.textContent = window.WsmTransportMatrix.reportVersion(JSON.parse(reader.result)); } catch (_) { result.textContent = 'INVALID_REPORT'; } input.value = ''; };
+        reader.onerror = function(){ result.textContent = 'INVALID_REPORT'; input.value = ''; }; reader.readAsText(file);
+      });
       var reportNode = document.getElementById('wsm-transport-results');
       function displayMatrix(web, native, selected, handshake) {
         var line = function (x) { return x.success ? 'موفق' : 'ناموفق (' + x.category + (x.safe_error_code ? ' / ' + x.safe_error_code : '') + (x.http_status ? ' HTTP ' + x.http_status : '') + ')'; };
@@ -167,17 +176,44 @@ def overlay(copy: Path, node_modules: Path):
         if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') { var field = document.createElement('textarea'); field.value = report; document.body.appendChild(field); field.select(); var copied = false; try { copied = document.execCommand('copy'); } catch (_) {} field.remove(); setStatus(copied ? 'گزارش امن کپی شد.' : 'کپی امن در این محیط در دسترس نیست.', copied ? 'ok' : 'error'); return; }
         navigator.clipboard.writeText(report).then(function () { setStatus('گزارش امن کپی شد.', 'ok'); }, function () { setStatus('کپی گزارش امن ناموفق بود.', 'error'); });
       });
+      function safeRoute(r, source) {
+        var categories = ['WEBVIEW_NOT_AVAILABLE','WEBVIEW_NOT_ATTEMPTED','WEBVIEW_INVOCATION_FAILURE','WEBVIEW_FETCH_REJECTED','WEBVIEW_TIMEOUT','WEBVIEW_ABORTED','WEBVIEW_HTTP_ERROR','WEBVIEW_REDIRECT','WEBVIEW_NON_JSON_RESPONSE','WEBVIEW_MALFORMED_JSON','WEBVIEW_SCHEMA_MISMATCH','WEBVIEW_PUBLIC_API_SUCCESS','WEBVIEW_UNKNOWN_FAILURE','NATIVE_PLUGIN_UNAVAILABLE','NATIVE_RUNTIME_UNAVAILABLE','NATIVE_NOT_ATTEMPTED','NATIVE_INVOCATION_FAILURE','NATIVE_COMMAND_REJECTED','NATIVE_TRANSPORT_FAILURE','NATIVE_TIMEOUT','NATIVE_HTTP_ERROR','NATIVE_REDIRECT','NATIVE_NON_JSON_RESPONSE','NATIVE_MALFORMED_JSON','NATIVE_SCHEMA_MISMATCH','NATIVE_PUBLIC_API_SUCCESS','NATIVE_UNKNOWN_FAILURE'];
+        var codes = ['TIMEOUT','ABORTED','IPC_MISSING_CLIENT_CONFIG','IPC_INVALID_ARGS','PERMISSION_OR_SCOPE_DENIED','IPC_COMMAND_NOT_FOUND','PLUGIN_UNAVAILABLE','TRANSPORT_SEND_FAILURE','CERTIFICATE_MENTIONED','TLS_MENTIONED','DNS_MENTIONED','TIMEOUT_MENTIONED','FETCH_FAILED','FETCH_TYPE_ERROR','UNKNOWN_FAILURE'];
+        var names = ['String','TypeError','Error','SyntaxError','AbortError','Unknown'];
+        var result = {available:r.available === true, attempted:source === 'cache' ? false : r.attempted === true ? true : r.attempted === false ? false : 'unknown',
+          invocation_started:source === 'cache' ? false : r.invocation_started === true ? true : r.invocation_started === false ? false : 'unknown', invocation_returned:source === 'cache' ? false : r.invocation_returned === true ? true : r.invocation_returned === false ? false : 'unknown',
+          network_dispatch_confirmed:source === 'cache' ? 'unknown' : r.network_dispatch_confirmed === true ? true : r.network_dispatch_confirmed === false ? false : 'unknown',
+          response_received:source !== 'cache' && r.response_received === true, elapsed_ms:Number.isFinite(r.elapsed_ms) ? Math.max(0,Math.round(r.elapsed_ms)) : 0,
+          http_status:Number.isInteger(r.http_status) && r.http_status >= 100 && r.http_status <= 599 ? r.http_status : null,
+          content_type_category:['JSON_DECLARED','JSON_DETECTED','HTML_DECLARED','TEXT','UNKNOWN'].includes(r.content_type_category) ? r.content_type_category : 'UNKNOWN',
+          redirect_detected:r.redirect_detected === true, json_parse_result:['SUCCESS','FAILURE','INCOMPLETE','NOT_ATTEMPTED'].includes(r.json_parse_result) ? r.json_parse_result : 'NOT_ATTEMPTED',
+          error_category:categories.includes(r.error_category) ? r.error_category : (r.transport === 'native' ? 'NATIVE_UNKNOWN_FAILURE' : 'WEBVIEW_UNKNOWN_FAILURE'),
+          safe_error_code:codes.includes(r.safe_error_code) ? r.safe_error_code : null, safe_error_name:names.includes(r.safe_error_name) ? r.safe_error_name : null,
+          safe_message:r.success ? 'public API available' : 'public API request failed', preflight_stage:['NOT_ATTEMPTED','INVOCATION','RESPONSE','JSON','COMPLETE'].includes(r.preflight_stage) ? r.preflight_stage : 'NOT_ATTEMPTED', source:source};
+        result.stage = result.preflight_stage;
+        if (r.transport === 'native') { result.plugin_available = r.plugin_available === true; result.tauri_runtime_available = r.tauri_runtime_available === true; }
+        if (source === 'cache') { result.cached_result = {success:r.success === true,http_status:result.http_status,elapsed_ms:result.elapsed_ms,error_category:result.error_category}; result.http_status = null; result.elapsed_ms = 0; result.content_type_category = 'UNKNOWN'; result.redirect_detected = false; result.json_parse_result = 'NOT_ATTEMPTED'; result.error_category = r.transport === 'native' ? 'NATIVE_NOT_ATTEMPTED' : 'WEBVIEW_NOT_ATTEMPTED'; result.preflight_stage = 'NOT_ATTEMPTED'; result.stage = 'NOT_ATTEMPTED'; result.safe_error_code = null; result.safe_error_name = null; result.safe_message = 'cached preflight result'; result.network_dispatch_confirmed = false; }
+        return result;
+      }
       async function runTransportMatrix(site) {
-        if (publicCache && publicCache.site === site && Date.now()-publicCache.time < 60000) { displayMatrix(publicCache.result.web, publicCache.result.native, publicCache.result.selected, 'انجام نشده'); return publicCache.result; }
+        var start = Date.now(), runtime = window.WsmConnection.detectRuntime(window), runtimeAvailable = !!(window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === 'function'), webAvailable = typeof window.fetch === 'function', nativeAvailable = !!runtime && typeof window.WsmNativeFetch === 'function';
+        if (publicCache && publicCache.site === site && Date.now()-publicCache.time < 60000 && publicCache.webAvailable === webAvailable && publicCache.nativeAvailable === nativeAvailable && publicCache.runtimeAvailable === runtimeAvailable) {
+          displayMatrix(publicCache.result.web, publicCache.result.native, publicCache.result.selected, 'انجام نشده');
+          return {web:publicCache.result.web,native:publicCache.result.native,selected:publicCache.result.selected,source:'cache',cache_age_ms:Math.max(0,Date.now()-publicCache.time),attempt_order:[],total_ms:Math.max(0,Date.now()-start)};
+        }
         transportReport = [];
-        var web = await window.WsmTransportMatrix.measurePublic(site, 'webview', window.fetch && window.fetch.bind(window));
+        var web, native, internalError = false;
+        try { web = await window.WsmTransportMatrix.measurePublic(site, 'webview', window.fetch && window.fetch.bind(window)); }
+        catch (_) { internalError = true; web = {transport:'webview',available:webAvailable,success:false,category:'WEBVIEW_UNKNOWN_FAILURE',error_category:'WEBVIEW_UNKNOWN_FAILURE',elapsed_ms:0,attempted:'unknown',invocation_started:'unknown',invocation_returned:'unknown',network_dispatch_confirmed:webAvailable?'unknown':false}; }
         addSafeRecord(web);
-        var native = await window.WsmTransportMatrix.measurePublic(site, 'native', window.WsmConnection.detectRuntime(window) ? window.WsmNativeFetch : undefined);
+        try { native = await window.WsmTransportMatrix.measurePublic(site, 'native', window.WsmConnection.detectRuntime(window) ? window.WsmNativeFetch : undefined, Date.now, {plugin_available:typeof window.WsmNativeFetch === 'function',tauri_runtime_available:runtimeAvailable}); }
+        catch (_) { internalError = true; native = {transport:'native',available:nativeAvailable,success:false,category:'NATIVE_UNKNOWN_FAILURE',error_category:'NATIVE_UNKNOWN_FAILURE',elapsed_ms:0,attempted:'unknown',invocation_started:'unknown',invocation_returned:'unknown',network_dispatch_confirmed:nativeAvailable?'unknown':false}; }
         addSafeRecord(native);
         var selected = window.WsmTransportMatrix.selectTransport(web, native);
         displayMatrix(web, native, selected, 'انجام نشده');
-        var result = {web:web, native:native, selected:selected};
-        if (selected) publicCache = {site:site,time:Date.now(),result:result};
+        var order = []; if (web.attempted === true) order.push('webview'); if (native.attempted === true) order.push('native');
+        var result = {web:web, native:native, selected:selected, source:'live', internal_error:internalError, attempt_order:order, total_ms:Math.max(0,Date.now()-start)};
+        if (selected) publicCache = {site:site,time:Date.now(),webAvailable:webAvailable,nativeAvailable:nativeAvailable,runtimeAvailable:runtimeAvailable,result:result};
         return result;
       }
       function requestJson(url, options, timeoutMs) {
@@ -188,6 +224,12 @@ def overlay(copy: Path, node_modules: Path):
         if (method === 'GET') return window.WsmConnection.publicStoreTest(url, deps);
         secureAttempt.public_preflight = 'IN_PROGRESS'; secureAdvance('H02_PREFLIGHT_STARTED',{});
         return runTransportMatrix(url.replace(/handshake$/, '')).then(async function (matrix) {
+          secureAttempt.preflight_cache_used = matrix.source === 'cache';
+          secureAttempt.preflight_attempt_order = matrix.attempt_order; secureAttempt.preflight_attempt_count = matrix.attempt_order.length; secureAttempt.preflight_attempt_count_complete = matrix.source === 'cache' || (matrix.web.attempted !== 'unknown' && matrix.native.attempted !== 'unknown');
+          secureAttempt.preflight_total_elapsed_ms = matrix.total_ms; secureAttempt.preflight_selection_reason = matrix.internal_error && !matrix.selected ? 'PREFLIGHT_INTERNAL_ERROR' : window.WsmTransportMatrix.selectionReason(matrix.web,matrix.native);
+          secureAttempt.preflight_webview = safeRoute(matrix.web,matrix.source); secureAttempt.preflight_native = safeRoute(matrix.native,matrix.source);
+          if (matrix.source === 'cache') secureAttempt.preflight_cache_age_ms = matrix.cache_age_ms;
+          secureAttempt.selected_transport = matrix.selected || 'none';
           secureAttempt.public_preflight = matrix.selected ? 'PASS' : 'FAIL'; secureAdvance('H03_PREFLIGHT_COMPLETED',{});
           if (!matrix.selected) { secureFail('PREFLIGHT_FAILURE'); addSafeRecord({transport:'none', stage:'selection', success:false, elapsed_ms:0, category:'BOTH_TRANSPORTS_FAILED', keyInfo:keyInfo}); throw new Error('اتصال ممکن نیست. کد: BOTH_TRANSPORTS_FAILED'); }
           deps.transport = matrix.selected;

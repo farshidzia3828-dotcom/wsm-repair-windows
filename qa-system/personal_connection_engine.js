@@ -47,9 +47,10 @@
     // Fixed phrases preserve useful evidence without serializing arbitrary text.
     const publicFailureDetail = (error, timedOut) => {
     const message = typeof error === 'string' ? error : (error && typeof error.message === 'string' ? error.message : '');
-    const name = typeof error === 'string' ? 'String' : error && error.name === 'TypeError' ? 'TypeError' : error && error.name === 'Error' ? 'Error' : 'Unknown';
+    const name = typeof error === 'string' ? 'String' : error && error.name === 'AbortError' ? 'AbortError' : error && error.name === 'SyntaxError' ? 'SyntaxError' : error && error.name === 'TypeError' ? 'TypeError' : error && error.name === 'Error' ? 'Error' : 'Unknown';
     let code = 'UNKNOWN_FAILURE', sanitized = 'unclassified error';
     if (timedOut) { code = 'TIMEOUT'; sanitized = 'timeout'; }
+    else if (name === 'AbortError') { code = 'ABORTED'; sanitized = 'aborted'; }
     else if (/missing client-config header/i.test(message)) { code = 'IPC_MISSING_CLIENT_CONFIG'; sanitized = 'missing client-config header'; }
     else if (/invalid args/i.test(message)) { code = 'IPC_INVALID_ARGS'; sanitized = 'invalid args'; }
     else if (/not allowed|forbidden|explicitly denied/i.test(message)) { code = 'PERMISSION_OR_SCOPE_DENIED'; sanitized = 'not allowed or forbidden'; }
@@ -66,6 +67,8 @@
     };
     const url = normalizeStoreUrl(site), deps = dependencies || {};
     const native = !!deps.isTauri, sender = native ? deps.nativeFetch : deps.webFetch;
+    let observingPublic = true;
+    const observePublic = (event, data) => { if (observingPublic && typeof deps.observePublic === 'function') deps.observePublic(event, data); };
     if (typeof sender !== 'function') throw {category:native ? 'NATIVE_UNAVAILABLE' : 'NETWORK_FAILURE'};
     const timeout = Number.isFinite(deps.timeout) ? Math.max(100, Math.min(30000, deps.timeout)) : 12000;
     const controller = new AbortController(); let timedOut = false, timer;
@@ -74,20 +77,25 @@
       const init = {method:'GET', headers:{Accept:'application/json'}, credentials:'omit', redirect:native?'manual':'error', signal:controller.signal};
       if (native) { init.maxRedirections=0; init.connectTimeout=Math.min(timeout,10000); }
       let response;
-      try { response = await Promise.race([sender(url, init), deadline]); } catch (error) {
+      observePublic('invocation_started');
+      try { let pending; try { pending = sender(url, init); } catch (error) { observePublic('invocation_sync_failure'); throw error; } const observed = Promise.resolve(pending).then(value => { observePublic('invocation_returned'); return value; }, error => { observePublic('invocation_returned'); throw error; }); response = await Promise.race([observed, deadline]); } catch (error) {
+        if (!timedOut) observePublic('invocation_returned');
         throw {category:timedOut?'TIMEOUT':classifySafeError(error), publicDiagnostic:publicFailureDetail(error,timedOut)};
       }
+      const media = response.headers && typeof response.headers.get === 'function' ? String(response.headers.get('content-type') || '').toLowerCase().split(';',1)[0].trim() : '';
+      const contentCategory = media === 'application/json' || media.endsWith('+json') ? 'JSON_DECLARED' : media === 'text/html' ? 'HTML_DECLARED' : media.startsWith('text/') ? 'TEXT' : 'UNKNOWN';
+      observePublic('response_received',{status:response.status,content_type_category:contentCategory});
       if (timedOut) { try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {} throw {category:'TIMEOUT'}; }
       if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
         try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {}
-        throw {category:'REDIRECT_REJECTED',responseReceived:true};
+        throw {category:'REDIRECT_REJECTED',httpStatus:response.status,responseReceived:true};
       }
       if (!response.ok) { try { if (response.body) Promise.resolve(response.body.cancel()).catch(()=>{}); } catch (_) {} throw {category:'HTTP_ERROR',httpStatus:response.status,responseReceived:true}; }
-      let payload; try { payload = await Promise.race([response.json(), deadline]); } catch (error) { const category = classifySafeError(error); throw {category:timedOut?'TIMEOUT':['PERMISSION_DENIED','RESPONSE_READ_FAILURE','IPC_CONTRACT_ERROR'].includes(category) ? category : 'INVALID_RESPONSE',responseReceived:true,publicDiagnostic:publicFailureDetail(error,timedOut)}; }
-      if (timedOut) throw {category:'TIMEOUT',responseReceived:true};
-      if (!payload || payload.namespace !== 'wsm/v1' || !payload.routes || typeof payload.routes !== 'object' || Array.isArray(payload.routes)) throw {category:'INVALID_RESPONSE',responseReceived:true};
+      let payload; try { payload = await Promise.race([response.json(), deadline]); observePublic('json_success'); } catch (error) { const category = classifySafeError(error); observePublic(!timedOut && error && error.name === 'SyntaxError' ? 'json_failure' : 'json_incomplete'); throw {category:timedOut?'TIMEOUT':['PERMISSION_DENIED','RESPONSE_READ_FAILURE','IPC_CONTRACT_ERROR'].includes(category) ? category : 'INVALID_RESPONSE',httpStatus:response.status,responseReceived:true,publicDiagnostic:publicFailureDetail(error,timedOut)}; }
+      if (timedOut) throw {category:'TIMEOUT',httpStatus:response.status,responseReceived:true};
+      if (!payload || payload.namespace !== 'wsm/v1' || !payload.routes || typeof payload.routes !== 'object' || Array.isArray(payload.routes)) { observePublic('schema_mismatch'); throw {category:'INVALID_RESPONSE',httpStatus:response.status,responseReceived:true}; }
       return {response:{ok:true,status:response.status},payload};
-    } finally { clearTimeout(timer); }
+    } finally { observingPublic = false; clearTimeout(timer); }
   }
   async function connectStore(site, body, dependencies) {
     const url = normalizeStoreUrl(site) + 'handshake', deps = dependencies || {};
