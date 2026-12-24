@@ -74,7 +74,7 @@ class OverlayTests(unittest.TestCase):
             (copy/'node_modules/@tauri-apps/cli/package.json').write_text(json.dumps({'version':'2.13.1'}),encoding='utf8')
             lock=copy/'src-tauri/Cargo.lock';lock.write_text('version = 4\n[[package]]\nname = "tauri-plugin-http"\nversion = "2.10.0"\n[[package]]\nname = "tauri"\nversion = "2.13.0"\n',encoding='utf8')
             metadata={'packages':[{'name':'tauri-plugin-http','version':'2.10.0','id':'http-id'},{'name':'tauri','version':'2.13.0','id':'tauri-id'}],
-                      'resolve':{'nodes':[{'id':'http-id','features':['rustls-tls','http2','charset','system-proxy']}]}}
+                      'resolve':{'nodes':[{'id':'http-id','features':['rustls-tls-native-roots','http2','charset','system-proxy']}]}}
             report=build_engine.connection_version_audit(copy,modules,metadata)
             self.assertEqual(report['status'],'PASS');self.assertEqual(report['rust_tauri'],'2.13.0')
             self.assertEqual(report['cargo_lock_sha256'],hashlib.sha256(lock.read_bytes()).hexdigest())
@@ -262,7 +262,7 @@ vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),ctx);const e=ctx.wind
 
     def test_http_feature_resolution(self):
         payload={'packages':[{'name':'tauri-plugin-http','version':'2.10.0','id':'test'}],
-                 'resolve':{'nodes':[{'id':'test','features':['rustls-tls','http2','charset','system-proxy']}]}}
+                 'resolve':{'nodes':[{'id':'test','features':['rustls-tls-native-roots','http2','charset','system-proxy']}]}}
         self.assertEqual(target.verify_resolved_http_features(payload)['plugin_version'],'2.10.0')
         payload['resolve']['nodes'][0]['features'].append('cookies')
         with self.assertRaises(ValueError):target.verify_resolved_http_features(payload)

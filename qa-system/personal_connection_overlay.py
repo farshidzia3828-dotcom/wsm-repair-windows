@@ -17,7 +17,7 @@ EXPECTED = '7048ae25216273ba2b38305ab99ffbc166a7d6bd423f46abc5788d979151a654'
 API = 'https://rointansupplement.ir/wp-json/wsm/v1/'
 SCOPE = [{'url':API}, {'url':API+'**'}, {'url':API+'handshake'}]
 AUDITED_FILES = ('wsm-app/dist/connect.html', 'wsm-app/dist/personal-connection-bundle.js',
-                 'src-tauri/Cargo.toml', 'src-tauri/capabilities/default.json', 'src-tauri/src/lib.rs')
+                 'src-tauri/Cargo.toml', 'src-tauri/capabilities/default.json', 'src-tauri/capabilities/wsm-rust-native.json', 'src-tauri/permissions/wsm-rust-native.toml', 'src-tauri/src/wsm_rust_native.rs', 'src-tauri/src/lib.rs')
 
 
 def replace_once(text, old, new):
@@ -41,7 +41,7 @@ def overlay(copy: Path, node_modules: Path):
     if version != '0.25.12': raise ValueError('unexpected bundler version')
     cargo_path = copy/'src-tauri/Cargo.toml'
     cargo = replace_once(cargo_path.read_text(encoding='utf-8'), 'tauri-plugin-http = "2"',
-      'tauri-plugin-http = { version = "=2.10.0", default-features = false, features = ["rustls-tls", "http2", "charset", "system-proxy"] }')
+      'tauri-plugin-http = { version = "=2.10.0", default-features = false, features = ["rustls-tls-native-roots", "http2", "charset", "system-proxy"] }')
     # Tauri CLI normalizes its managed feature lists before invoking Cargo.
     # Normalize the isolated manifest before hashing it, rather than allowing
     # the build tool to mutate an already-audited input later.
@@ -52,7 +52,7 @@ def overlay(copy: Path, node_modules: Path):
     html = replace_once(original, '  <script>\n    (function () {',
                         '  <script src="./personal-connection-bundle.js"></script>\n  <script>\n    (function () {')
     html = re.sub(r'\bbusy\b', 'requestInFlight', html)
-    html = replace_once(html, '<div class="status" id="wsm-status"', '<section><h2>گزارش دقیق اتصال امن</h2><pre id="wsm-secure-report" aria-live="polite"></pre><button id="wsm-save-report" type="button">ذخیره گزارش امن</button><button id="wsm-manual-again" type="button">تلاش مجدد دستی</button><label>بررسی نسخه گزارش <input id="wsm-report-import" type="file" accept="application/json"></label><span id="wsm-report-version"></span></section><pre id="wsm-transport-results" aria-live="polite"></pre><button id="wsm-copy-report" type="button">کپی گزارش امن</button><div class="status" id="wsm-status"')
+    html = replace_once(html, '<div class="status" id="wsm-status"', '<section><h2>گزارش دقیق اتصال امن</h2><pre id="wsm-secure-report" aria-live="polite"></pre><button id="wsm-save-report" type="button">ذخیره گزارش امن</button><button id="wsm-manual-again" type="button">تلاش مجدد دستی</button><button id="wsm-direct-handshake" type="button" hidden>آزمایش مستقیم اتصال امن</button><span id="wsm-direct-explanation" hidden>تست عمومی ناموفق بود. با انتخاب این گزینه، فقط یک درخواست handshake امن با کلید واردشده ارسال می‌شود.</span><label>بررسی نسخه گزارش <input id="wsm-report-import" type="file" accept="application/json"></label><span id="wsm-report-version"></span></section><pre id="wsm-transport-results" aria-live="polite"></pre><button id="wsm-copy-report" type="button">کپی گزارش امن</button><div class="status" id="wsm-status"')
     html = replace_once(html, 'id="wsm-test-internet" type="button">تست اینترنت</button>',
                         'id="wsm-test-internet" type="button">تست API فروشگاه</button>')
     html = replace_once(html, "        lastSite = normalizeSite(siteInput.value);\n        return lastSite;",
@@ -64,10 +64,14 @@ def overlay(copy: Path, node_modules: Path):
       var keyInfo = null;
       var secureAttempt = null;
       var publicCache = null;
+      var directRequested = false, failedMatrix = null;
+      var directButton = document.getElementById('wsm-direct-handshake');
+      var directExplanation = document.getElementById('wsm-direct-explanation');
+      window.WsmRustNative.wireDirect(directButton, function(){ return !requestInFlight && !!failedMatrix && typeof window.WsmRustInvoke === 'function'; }, function(){ directRequested=true; try { form.requestSubmit(); } finally { directRequested=false; } });
       var secureStart = 0;
       var secureNode = document.getElementById('wsm-secure-report');
       var stages = ['H00_INPUT_RECEIVED','H01_INPUT_VALIDATED','H02_PREFLIGHT_STARTED','H03_PREFLIGHT_COMPLETED','H04_REQUEST_CREATED','H05_REQUEST_DISPATCHED','H06_RESPONSE_HEADERS_RECEIVED','H07_RESPONSE_BODY_RECEIVED','H08_JSON_PARSE_COMPLETED','H09_RESPONSE_CLASSIFIED','H10_SUCCESS_SCHEMA_VALIDATED','H11_UI_TRANSITION_ATTEMPTED','H12_COMPLETED'];
-      function secureText() { return JSON.stringify(secureAttempt || {}, null, 2); }
+      function secureText() { return window.WsmRustNative.serializeReport(secureAttempt); }
       function secureRender() {
         if (!secureAttempt) return;
         secureAttempt.elapsed_ms = Math.max(0, Date.now()-secureStart);
@@ -75,14 +79,16 @@ def overlay(copy: Path, node_modules: Path):
         var messages = {ACCESS_KEY_INVALID_REVOKED_OR_EXPIRED:'سرور کلید دسترسی را نامعتبر، باطل یا منقضی تشخیص داد.',ACCESS_KEY_OWNER_NOT_ALLOWED:'مالک کلید برای استفاده از برنامه مجاز یا فعال نیست.',IP_TEMPORARILY_BLOCKED:'سرور این اتصال را موقتاً محدود کرده است.',SERVER_CRYPTO_UNAVAILABLE:'سرویس رمزنگاری لازم در سرور در دسترس نیست.',SERVER_WOOCOMMERCE_UNAVAILABLE:'WooCommerce یا سرویس لازم فروشگاه در سرور آماده نیست.',SERVER_SECURITY_OR_WAF_RESPONSE:'پاسخ امنیتی غیر JSON دریافت شد؛ بررسی امنیت سرور لازم است.',TRANSPORT_OUTCOME_UNKNOWN_NO_RESPONSE:'تلاش برای ارسال انجام شد اما پاسخی در دسترس برنامه قرار نگرفت.',MALFORMED_SUCCESS_SCHEMA:'سرور پاسخ موفق داد، اما ساختار پاسخ با قرارداد برنامه سازگار نبود.',HANDSHAKE_BOOTSTRAP_SUCCESS:'اتصال امن برقرار شد؛ ورود کارمند را ادامه دهید.'};
         secureAttempt.safe_message = secureAttempt.diagnostic_category === 'PREFLIGHT_FAILURE' ? 'هیچ مسیر عمومی موفق نبود؛ handshake انجام نشد. جزئیات هر مسیر را بررسی کنید.' : messages[secureAttempt.diagnostic_category] || 'گزارش امن را برای بررسی نگه دارید.';
         function routeLine(label, route) { return label + ': ' + (!route ? 'NOT_ATTEMPTED' : ('در دسترس: ' + (route.available ? 'بله' : 'خیر') + ' / ' + route.error_category + ' / ' + route.preflight_stage + ' / ' + route.elapsed_ms + ' ms / HTTP ' + (route.http_status || '—') + (route.source === 'cache' ? ' / نتیجه ثبت‌شده قبلی' : ''))); }
-        var choiceMessages = {BOTH_FAILED:'هیچ‌یک از دو مسیر عمومی موفق نشد؛ handshake اجرا نشد.', NO_TRANSPORT_AVAILABLE:'هیچ مسیر اتصال عمومی در دسترس نبود؛ handshake اجرا نشد.', PREFLIGHT_INTERNAL_ERROR:'بررسی داخلی یک یا هر دو مسیر کامل نشد؛ گزارش امن را بررسی کنید.', WEBVIEW_FAILED_NATIVE_SELECTED:'WebView ناموفق بود؛ Native انتخاب شد.', NATIVE_FAILED_WEBVIEW_SELECTED:'Native ناموفق بود؛ WebView انتخاب شد.', BOTH_SUCCEEDED_NATIVE_PREFERRED:'هر دو مسیر عمومی موفق بودند؛ Native انتخاب شد.', NATIVE_SELECTED:'مسیر Native انتخاب شد.', WEBVIEW_SELECTED:'مسیر WebView انتخاب شد.'};
-        var routeDetails = routeLine('WebView API',secureAttempt.preflight_webview) + '\\n' + routeLine('Native API',secureAttempt.preflight_native) + '\\nنتیجه انتخاب: ' + secureAttempt.preflight_selection_reason + '\\n' + (choiceMessages[secureAttempt.preflight_selection_reason] || '') + '\\n';
-        secureNode.textContent = routeDetails + 'شناسه تلاش: ' + secureAttempt.request_id + '\\nتست عمومی سایت: ' + secureAttempt.public_preflight + '\\nاتصال امن: ' + secureAttempt.handshake + '\\nمسیر اتصال: ' + secureAttempt.transport + '\\n' + verdict + '\\nآخرین مرحله موفق: ' + secureAttempt.last_successful_stage + '\\nمرحله شکست: ' + (secureAttempt.failed_stage || '—') + '\\nHTTP: ' + (secureAttempt.http_status || '—') + '\\nنوع پاسخ: ' + secureAttempt.content_type_category + '\\nکد امن سرور: ' + (secureAttempt.wp_error_code || '—') + '\\nدسته: ' + (secureAttempt.diagnostic_category || '—') + '\\nساختار: ' + secureAttempt.schema_category + '\\nاقدام: ' + secureAttempt.safe_message + '\\n' + secureText();
+        var choiceMessages = {BOTH_FAILED:'هیچ‌یک از دو مسیر عمومی موفق نشد؛ handshake اجرا نشد.', NO_TRANSPORT_AVAILABLE:'هیچ مسیر اتصال عمومی در دسترس نبود؛ handshake اجرا نشد.', PREFLIGHT_INTERNAL_ERROR:'بررسی داخلی یک یا هر دو مسیر کامل نشد؛ گزارش امن را بررسی کنید.', WEBVIEW_FAILED_NATIVE_SELECTED:'WebView ناموفق بود؛ Native انتخاب شد.', NATIVE_FAILED_WEBVIEW_SELECTED:'Native ناموفق بود؛ WebView انتخاب شد.', BOTH_SUCCEEDED_NATIVE_PREFERRED:'هر دو مسیر عمومی موفق بودند؛ Native انتخاب شد.', NATIVE_SELECTED:'مسیر Native انتخاب شد.', WEBVIEW_SELECTED:'مسیر WebView انتخاب شد.', RUST_NATIVE_SELECTED:'مسیر محدود Rust انتخاب شد.'};
+        var rd = secureAttempt.preflight_rust_native, re = rd && rd.safe_error;
+        var rustLine = rd ? '\\nRust Native Diagnostic: accepted=' + rd.invocation_accepted + ' / response=' + rd.response_received + ' / ' + rd.elapsed_ms + ' ms / HTTP ' + (rd.http_status || '—') + ' / stage=' + (re.safe_error_stage || '—') + ' / kind=' + (re.safe_error_kind || '—') + ' / flags=' + [re.is_builder,re.is_request,re.is_connect,re.is_timeout,re.is_body,re.is_decode,re.is_redirect].join(',') + ' / schema=' + rd.schema_category + '\\n' : '';
+        var routeDetails = rustLine + routeLine('WebView API',secureAttempt.preflight_webview) + '\\n' + routeLine('Native API',secureAttempt.preflight_native) + '\\nنتیجه انتخاب: ' + secureAttempt.preflight_selection_reason + '\\n' + (choiceMessages[secureAttempt.preflight_selection_reason] || '') + '\\n';
+        secureNode.textContent = routeDetails + 'شناسه تلاش: ' + secureAttempt.request_id + '\\nتست عمومی سایت: ' + secureAttempt.public_preflight + '\\nاتصال امن: ' + secureAttempt.handshake + '\\nمسیر اتصال: ' + secureAttempt.transport + '\\n' + verdict + '\\nآخرین مرحله موفق: ' + secureAttempt.last_successful_stage + '\\nمرحله شکست: ' + (secureAttempt.failed_stage || '—') + '\\nHTTP: ' + (secureAttempt.http_status || '—') + '\\nنوع پاسخ: ' + secureAttempt.content_type_category + '\\nکد امن سرور: ' + (secureAttempt.wp_error_code || '—') + '\\nدسته: ' + (secureAttempt.diagnostic_category || '—') + '\\nساختار: ' + secureAttempt.schema_category + '\\nاقدام: ' + secureAttempt.safe_message;
       }
       function secureBegin() {
         var bytes = new Uint8Array(16); crypto.getRandomValues(bytes);
         secureStart = Date.now();
-        secureAttempt = {app_version:'2.3.0.159', diagnostic_version:'2', request_id:Array.from(bytes,function(x){return x.toString(16).padStart(2,'0');}).join(''), public_preflight:'NOT_RUN', preflight_attempt_order:[], preflight_attempt_count:0, preflight_total_elapsed_ms:0, preflight_selection_reason:'NO_TRANSPORT_AVAILABLE', preflight_cache_used:false, preflight_webview:null, preflight_native:null, selected_transport:'none', handshake:'NOT_STARTED', transport:'none', current_stage:null, last_successful_stage:null, failed_stage:null, request_created:false, transport_invocation_started:false, transport_invocation_returned:false, network_dispatch_confirmed:false, response_received:false, http_status:null, content_type_category:'UNKNOWN', redirect_detected:false, redirect_host_same:null, json_parse_result:'NOT_ATTEMPTED', wp_error_code:null, schema_category:'NO_RESPONSE', schema_valid:false, missing_field_count:0, ui_transition_attempted:false, ui_transition_success:'unknown', diagnostic_category:null};
+        secureAttempt = Object.assign(window.WsmRustNative.createReport(),{app_version:'2.3.0.159', diagnostic_version:'2', request_id:Array.from(bytes,function(x){return x.toString(16).padStart(2,'0');}).join(''), public_preflight:'NOT_RUN', preflight_attempt_order:[], preflight_attempt_count:0, preflight_total_elapsed_ms:0, preflight_selection_reason:'NO_TRANSPORT_AVAILABLE', preflight_cache_used:false, preflight_webview:null, preflight_native:null, selected_transport:'none', handshake:'NOT_STARTED', transport:'none', current_stage:null, last_successful_stage:null, failed_stage:null, request_created:false, transport_invocation_started:false, transport_invocation_returned:false, network_dispatch_confirmed:false, response_received:false, http_status:null, content_type_category:'UNKNOWN', redirect_detected:false, redirect_host_same:null, json_parse_result:'NOT_ATTEMPTED', wp_error_code:null, schema_category:'NO_RESPONSE', schema_valid:false, missing_field_count:0, ui_transition_attempted:false, ui_transition_success:'unknown', diagnostic_category:null});
         secureAdvance('H00_INPUT_RECEIVED',{});
       }
       function secureAdvance(stage, data) {
@@ -199,7 +205,7 @@ def overlay(copy: Path, node_modules: Path):
         var start = Date.now(), runtime = window.WsmConnection.detectRuntime(window), runtimeAvailable = !!(window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === 'function'), webAvailable = typeof window.fetch === 'function', nativeAvailable = !!runtime && typeof window.WsmNativeFetch === 'function';
         if (publicCache && publicCache.site === site && Date.now()-publicCache.time < 60000 && publicCache.webAvailable === webAvailable && publicCache.nativeAvailable === nativeAvailable && publicCache.runtimeAvailable === runtimeAvailable) {
           displayMatrix(publicCache.result.web, publicCache.result.native, publicCache.result.selected, 'انجام نشده');
-          return {web:publicCache.result.web,native:publicCache.result.native,selected:publicCache.result.selected,source:'cache',cache_age_ms:Math.max(0,Date.now()-publicCache.time),attempt_order:[],total_ms:Math.max(0,Date.now()-start)};
+          return {web:publicCache.result.web,native:publicCache.result.native,rust:publicCache.result.rust || null,selected:publicCache.result.selected,source:'cache',cache_age_ms:Math.max(0,Date.now()-publicCache.time),attempt_order:[],total_ms:Math.max(0,Date.now()-start)};
         }
         transportReport = [];
         var web, native, internalError = false;
@@ -209,11 +215,12 @@ def overlay(copy: Path, node_modules: Path):
         try { native = await window.WsmTransportMatrix.measurePublic(site, 'native', window.WsmConnection.detectRuntime(window) ? window.WsmNativeFetch : undefined, Date.now, {plugin_available:typeof window.WsmNativeFetch === 'function',tauri_runtime_available:runtimeAvailable}); }
         catch (_) { internalError = true; native = {transport:'native',available:nativeAvailable,success:false,category:'NATIVE_UNKNOWN_FAILURE',error_category:'NATIVE_UNKNOWN_FAILURE',elapsed_ms:0,attempted:'unknown',invocation_started:'unknown',invocation_returned:'unknown',network_dispatch_confirmed:nativeAvailable?'unknown':false}; }
         addSafeRecord(native);
-        var selected = window.WsmTransportMatrix.selectTransport(web, native);
+        var rust = await window.WsmRustNative.tryFallback(native, runtimeAvailable ? window.WsmRustInvoke : null);
+        var selected = rust && rust.schema_category === 'PUBLIC_API_VALID' && rust.response_received && rust.http_status >= 200 && rust.http_status < 300 ? 'rust_native' : window.WsmTransportMatrix.selectTransport(web, native);
         displayMatrix(web, native, selected, 'انجام نشده');
         var order = []; if (web.attempted === true) order.push('webview'); if (native.attempted === true) order.push('native');
-        var result = {web:web, native:native, selected:selected, source:'live', internal_error:internalError, attempt_order:order, total_ms:Math.max(0,Date.now()-start)};
-        if (selected) publicCache = {site:site,time:Date.now(),webAvailable:webAvailable,nativeAvailable:nativeAvailable,runtimeAvailable:runtimeAvailable,result:result};
+        var result = {web:web, native:native, rust:rust, selected:selected, source:'live', internal_error:internalError, attempt_order:order, total_ms:Math.max(0,Date.now()-start)};
+        if (selected && !rust) publicCache = {site:site,time:Date.now(),webAvailable:webAvailable,nativeAvailable:nativeAvailable,runtimeAvailable:runtimeAvailable,result:result};
         return result;
       }
       function requestJson(url, options, timeoutMs) {
@@ -223,30 +230,36 @@ def overlay(copy: Path, node_modules: Path):
         var method = String(options.method || 'GET').toUpperCase();
         if (method === 'GET') return window.WsmConnection.publicStoreTest(url, deps);
         secureAttempt.public_preflight = 'IN_PROGRESS'; secureAdvance('H02_PREFLIGHT_STARTED',{});
-        return runTransportMatrix(url.replace(/handshake$/, '')).then(async function (matrix) {
+        var directMode = directRequested && !!failedMatrix;
+        var matrixPromise = directMode ? Promise.resolve(failedMatrix) : runTransportMatrix(url.replace(/handshake$/, ''));
+        return matrixPromise.then(async function (matrix) {
           secureAttempt.preflight_cache_used = matrix.source === 'cache';
           secureAttempt.preflight_attempt_order = matrix.attempt_order; secureAttempt.preflight_attempt_count = matrix.attempt_order.length; secureAttempt.preflight_attempt_count_complete = matrix.source === 'cache' || (matrix.web.attempted !== 'unknown' && matrix.native.attempted !== 'unknown');
-          secureAttempt.preflight_total_elapsed_ms = matrix.total_ms; secureAttempt.preflight_selection_reason = matrix.internal_error && !matrix.selected ? 'PREFLIGHT_INTERNAL_ERROR' : window.WsmTransportMatrix.selectionReason(matrix.web,matrix.native);
+          secureAttempt.preflight_total_elapsed_ms = matrix.total_ms; secureAttempt.preflight_selection_reason = matrix.selected === 'rust_native' ? 'RUST_NATIVE_SELECTED' : matrix.internal_error && !matrix.selected ? 'PREFLIGHT_INTERNAL_ERROR' : window.WsmTransportMatrix.selectionReason(matrix.web,matrix.native);
           secureAttempt.preflight_webview = safeRoute(matrix.web,matrix.source); secureAttempt.preflight_native = safeRoute(matrix.native,matrix.source);
+          secureAttempt.preflight_rust_native = matrix.rust ? window.WsmRustNative.safeMetadata(matrix.rust) : null;
           if (matrix.source === 'cache') secureAttempt.preflight_cache_age_ms = matrix.cache_age_ms;
           secureAttempt.selected_transport = matrix.selected || 'none';
           secureAttempt.public_preflight = matrix.selected ? 'PASS' : 'FAIL'; secureAdvance('H03_PREFLIGHT_COMPLETED',{});
-          if (!matrix.selected) { secureFail('PREFLIGHT_FAILURE'); addSafeRecord({transport:'none', stage:'selection', success:false, elapsed_ms:0, category:'BOTH_TRANSPORTS_FAILED', keyInfo:keyInfo}); throw new Error('اتصال ممکن نیست. کد: BOTH_TRANSPORTS_FAILED'); }
-          deps.transport = matrix.selected;
-          secureAttempt.transport = matrix.selected; secureAttempt.handshake = 'IN_PROGRESS';
+          if (!matrix.selected && !directMode) { failedMatrix=matrix; directButton.hidden=false; directExplanation.hidden=false; secureFail('PREFLIGHT_FAILURE'); addSafeRecord({transport:'none', stage:'selection', success:false, elapsed_ms:0, category:'BOTH_TRANSPORTS_FAILED', keyInfo:keyInfo}); throw new Error('اتصال ممکن نیست. کد: BOTH_TRANSPORTS_FAILED'); }
+          var chosenTransport = directMode ? 'rust_native' : matrix.selected;
+          if (chosenTransport === 'rust_native') { deps.transport='native'; deps.isTauri=true; } else { deps.transport=chosenTransport; }
+          secureAttempt.selected_transport = chosenTransport;
+          directButton.hidden=true; directExplanation.hidden=true; failedMatrix=null;
+          secureAttempt.transport = chosenTransport; secureAttempt.handshake = 'IN_PROGRESS';
           deps.observe = secureAdvance;
           deps.handshakeDiagnostics = true;
           var requestId = secureAttempt.request_id;
           var started = Date.now();
           try {
-            var result = await window.WsmConnection.connectStore(url.replace(/handshake$/, ''), options.body, deps);
+            var result = chosenTransport === 'rust_native' ? await window.WsmRustNative.handshake(window.WsmRustInvoke,options.body,secureAdvance,function(d){secureAttempt.rust_handshake=d;}) : await window.WsmConnection.connectStore(url.replace(/handshake$/, ''), options.body, deps);
             var envelope = result.payload || {};
             var data = envelope && envelope.data && typeof envelope.data === 'object' ? envelope.data : envelope;
             var schema = window.WsmConnection.classifyHandshakeSchema(data);
             if (!schema.schema_valid) throw {category:'INVALID_RESPONSE',httpStatus:result.response.status};
-            addSafeRecord({transport:matrix.selected, stage:'handshake', success:true, elapsed_ms:Math.max(0,Date.now()-started), http_status:result.response.status, request_id:requestId, keyInfo:keyInfo});
+            addSafeRecord({transport:chosenTransport, stage:'handshake', success:true, elapsed_ms:Math.max(0,Date.now()-started), http_status:result.response.status, request_id:requestId, keyInfo:keyInfo});
             secureAttempt.handshake = 'SUCCESS'; secureRender();
-            displayMatrix(matrix.web, matrix.native, matrix.selected, 'موفق — شناسه محلی: ' + requestId);
+            displayMatrix(matrix.web, matrix.native, chosenTransport, 'موفق — شناسه محلی: ' + requestId);
             return result;
           } catch (error) {
             var safe = window.WsmConnection.redactDiagnostic(error);
@@ -259,8 +272,8 @@ def overlay(copy: Path, node_modules: Path):
               HANDSHAKE_RATE_LIMITED_OR_IP_BLOCKED:'محدودیت درخواست یا مسدودی موقت را بررسی کنید.',
               SERVER_CRYPTO_UNAVAILABLE:'وضعیت رمزنگاری سرور را بررسی کنید.',
               HANDSHAKE_TRANSPORT_FAILURE:'پاسخ HTTP در دسترس برنامه قرار نگرفت؛ علت انتقال را بررسی کنید.'};
-            addSafeRecord({transport:matrix.selected, stage:'handshake', success:false, elapsed_ms:Math.max(0,Date.now()-started), category:category, http_status:safe.httpStatus, server_code:safe.serverCode, request_id:requestId, keyInfo:keyInfo});
-            displayMatrix(matrix.web, matrix.native, matrix.selected, 'ناموفق (' + category + (safe.httpStatus ? ' HTTP ' + safe.httpStatus : '') + (safe.serverCode ? ' / ' + safe.serverCode : '') + ') — شناسه محلی: ' + requestId);
+            addSafeRecord({transport:chosenTransport, stage:'handshake', success:false, elapsed_ms:Math.max(0,Date.now()-started), category:category, http_status:safe.httpStatus, server_code:safe.serverCode, request_id:requestId, keyInfo:keyInfo});
+            displayMatrix(matrix.web, matrix.native, chosenTransport, 'ناموفق (' + category + (safe.httpStatus ? ' HTTP ' + safe.httpStatus : '') + (safe.serverCode ? ' / ' + safe.serverCode : '') + ') — شناسه محلی: ' + requestId);
             throw new Error('اتصال امن ناموفق بود. کد: ' + category + (safe.httpStatus ? ' HTTP ' + safe.httpStatus : '') + (safe.serverCode ? ' / ' + safe.serverCode : '') + ' — شناسه محلی: ' + requestId + (guidance[category] ? ' — ' + guidance[category] : ''));
           }
         });
@@ -298,6 +311,8 @@ def overlay(copy: Path, node_modules: Path):
     config_path = copy/'src-tauri/tauri.conf.json'
     config = json.loads(config_path.read_text(encoding='utf-8-sig'))
     config['app']['security']['csp'] = replace_once(config['app']['security']['csp'],old_hash,old_hash+' '+new_hash)
+    if config['app']['security'].get('capabilities') != ['default']: raise ValueError('unexpected capabilities')
+    config['app']['security']['capabilities'].append('wsm-rust-native')
     plugins = config.setdefault('plugins',{})
     if not isinstance(plugins,dict) or 'http' in plugins: raise ValueError('unexpected plugin config')
     plugins['http'] = {'scopeRedirects':True}
@@ -306,9 +321,21 @@ def overlay(copy: Path, node_modules: Path):
     matches = [p for p in capability['permissions'] if isinstance(p,dict) and p.get('identifier') == 'http:default']
     if matches != [{'identifier':'http:default','allow':[{'url':'https://rointansupplement.ir/wp-json/**'}]}]: raise ValueError('unexpected HTTP scope')
     matches[0]['allow'] = SCOPE
+    rust_path = copy/'src-tauri/src/wsm_rust_native.rs'
+    rust_path.write_text((HERE/'rust_native_diagnostic.rs').read_text(encoding='utf-8'),encoding='utf-8')
+    lib_path = copy/'src-tauri/src/lib.rs'
+    lib = lib_path.read_text(encoding='utf-8')
+    if 'invoke_handler(' in lib or 'mod wsm_rust_native;' in lib: raise ValueError('unexpected existing invoke handler')
+    lib = 'mod wsm_rust_native;\n' + replace_once(lib, '    let app = tauri::Builder::default()\n', '    let app = tauri::Builder::default()\n        .invoke_handler(tauri::generate_handler![wsm_rust_native::wsm_diagnostic_public_get, wsm_rust_native::wsm_diagnostic_handshake_post])\n')
+    lib_path.write_text(lib,encoding='utf-8')
+    custom = {'identifier':'wsm-rust-native','windows':['main'],'permissions':['allow-wsm-diagnostic-public-get','allow-wsm-diagnostic-handshake-post']}
+    (copy/'src-tauri/capabilities/wsm-rust-native.json').write_text(json.dumps(custom,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
+    permissions = copy/'src-tauri/permissions/wsm-rust-native.toml'
+    permissions.parent.mkdir(parents=True,exist_ok=True)
+    permissions.write_text('[[permission]]\nidentifier = "allow-wsm-diagnostic-public-get"\ncommands.allow = ["wsm_diagnostic_public_get"]\n\n[[permission]]\nidentifier = "allow-wsm-diagnostic-handshake-post"\ncommands.allow = ["wsm_diagnostic_handshake_post"]\n',encoding='utf-8')
     with tempfile.TemporaryDirectory(prefix='wsm-connection-build-') as folder:
         entry, output = Path(folder)/'entry.js', Path(folder)/'bundle.js'
-        entry.write_text("import { fetch as nativeFetch } from '@tauri-apps/plugin-http';\nimport engine from ENGINE;\nimport matrix from MATRIX;\nwindow.WsmConnection=engine;window.WsmTransportMatrix=matrix;window.WsmNativeFetch=nativeFetch;\n".replace('ENGINE',json.dumps(str(HERE/'personal_connection_engine.js'))).replace('MATRIX',json.dumps(str(HERE/'personal_transport_matrix.js'))),encoding='utf-8')
+        entry.write_text("import { fetch as nativeFetch } from '@tauri-apps/plugin-http';\nimport engine from ENGINE;\nimport matrix from MATRIX;\nimport bridge from BRIDGE;\nimport { invoke } from '@tauri-apps/api/core';\nwindow.WsmConnection=engine;window.WsmTransportMatrix=matrix;window.WsmNativeFetch=nativeFetch;window.WsmRustNative=bridge;window.WsmRustInvoke=invoke;\n".replace('ENGINE',json.dumps(str(HERE/'personal_connection_engine.js'))).replace('MATRIX',json.dumps(str(HERE/'personal_transport_matrix.js'))).replace('BRIDGE',json.dumps(str(HERE/'rust_native_bridge.js'))),encoding='utf-8')
         subprocess.run(['node',str(esbuild),str(entry),'--bundle','--format=iife','--platform=browser','--outfile='+str(output)],
                        check=True,capture_output=True,env=dict(os.environ,NODE_PATH=str(node_modules)))
         bundle = output.read_bytes()
@@ -358,14 +385,21 @@ def verify_experimental_overlay(copy: Path, expected_hashes=None):
     old_digest = "'sha256-"+base64.b64encode(hashlib.sha256(old_code.encode()).digest()).decode()+"'"
     if csp != replace_once(original,old_digest,old_digest+' '+digest): raise ValueError('CSP changed unexpectedly')
     if config.get('plugins',{}).get('http') != {'scopeRedirects':True}: raise ValueError('redirect scope disabled')
+    if json.loads((copy/'src-tauri/capabilities/wsm-rust-native.json').read_text()) != {'identifier':'wsm-rust-native','windows':['main'],'permissions':['allow-wsm-diagnostic-public-get','allow-wsm-diagnostic-handshake-post']}: raise ValueError('native capability mismatch')
     cap = json.loads((copy/'src-tauri/capabilities/default.json').read_text(encoding='utf-8-sig'))
     baseline = json.loads((PROTECTED/'src-tauri/capabilities/default.json').read_text(encoding='utf-8'))
     for p in baseline['permissions']:
         if isinstance(p,dict) and p.get('identifier') == 'http:default': p['allow'] = SCOPE
-    if cap != baseline or config['app']['security'].get('capabilities') != ['default']: raise ValueError('capability mismatch')
+    if cap != baseline or config['app']['security'].get('capabilities') != ['default','wsm-rust-native']: raise ValueError('capability mismatch')
     cargo = tomllib.loads((copy/'src-tauri/Cargo.toml').read_text(encoding='utf-8'))
-    if cargo['dependencies']['tauri-plugin-http'] != {'version':'=2.10.0','default-features':False,'features':['rustls-tls','http2','charset','system-proxy']}: raise ValueError('unexpected plugin')
-    if '.plugin(tauri_plugin_http::init())' not in (copy/'src-tauri/src/lib.rs').read_text(encoding='utf-8'): raise ValueError('plugin not registered')
+    if cargo['dependencies']['tauri-plugin-http'] != {'version':'=2.10.0','default-features':False,'features':['rustls-tls-native-roots','http2','charset','system-proxy']}: raise ValueError('unexpected plugin')
+    lib = (copy/'src-tauri/src/lib.rs').read_text(encoding='utf-8')
+    if '.plugin(tauri_plugin_http::init())' not in lib: raise ValueError('plugin not registered')
+    expected_lib = 'mod wsm_rust_native;\n' + replace_once((PROTECTED/'src-tauri/src/lib.rs').read_text(encoding='utf-8'), '    let app = tauri::Builder::default()\n', '    let app = tauri::Builder::default()\n        .invoke_handler(tauri::generate_handler![wsm_rust_native::wsm_diagnostic_public_get, wsm_rust_native::wsm_diagnostic_handshake_post])\n')
+    if lib != expected_lib: raise ValueError('native command registration mismatch')
+    if (copy/'src-tauri/src/wsm_rust_native.rs').read_bytes() != (HERE/'rust_native_diagnostic.rs').read_bytes(): raise ValueError('native source mismatch')
+    permissions = tomllib.loads((copy/'src-tauri/permissions/wsm-rust-native.toml').read_text(encoding='utf-8'))
+    if permissions != {'permission':[{'identifier':'allow-wsm-diagnostic-public-get','commands':{'allow':['wsm_diagnostic_public_get']}},{'identifier':'allow-wsm-diagnostic-handshake-post','commands':{'allow':['wsm_diagnostic_handshake_post']}}]}: raise ValueError('native command permissions mismatch')
     bundle = (copy/'wsm-app/dist/personal-connection-bundle.js').read_text(encoding='utf-8')
     if 'plugin:http|fetch' not in bundle or 'WsmConnection' not in bundle: raise ValueError('native package missing')
     return hashes
@@ -393,9 +427,9 @@ def verify_resolved_http_features(payload):
     if any(not isinstance(x, str) for x in features) or len(features) != len(set(features)):
         raise ValueError('invalid HTTP plugin features')
     enabled = set(features)
-    required = {'rustls-tls', 'http2', 'charset', 'system-proxy'}
-    forbidden = {'cookies', 'default', 'dangerous-settings', 'unsafe-headers'}
-    if not required.issubset(enabled) or enabled & forbidden or any(x.startswith('native-tls') for x in enabled):
+    required = {'rustls-tls-native-roots', 'http2', 'charset', 'system-proxy'}
+    forbidden = {'cookies', 'default', 'dangerous-settings', 'unsafe-headers', 'trust-dns', 'rustls-tls', 'rustls-tls-webpki-roots'}
+    if enabled != required or enabled & forbidden or any(x.startswith('native-tls') for x in enabled):
         raise ValueError('unsafe or missing HTTP plugin features')
     return {'plugin_version': '2.10.0', 'features': sorted(enabled)}
 
@@ -500,11 +534,15 @@ def audit_experimental_overlay(copy: Path, expected_hashes):
     check('single_sensitive_request',bundle_name,
           lambda: sensitive_section().count('sender(url, init)') == 1 and 'method: "POST"' in sensitive_section())
     check('page_transport_selection_before_sensitive',page_name,
-          lambda: "return runTransportMatrix(url.replace(/handshake$/, ''))" in text(page_name)
-          and "if (!matrix.selected)" in text(page_name)
+          lambda: "var matrixPromise = directMode ? Promise.resolve(failedMatrix) : runTransportMatrix(url.replace(/handshake$/, ''))" in text(page_name)
+          and "if (!matrix.selected && !directMode)" in text(page_name)
+          and "directRequested && !!failedMatrix" in text(page_name)
+          and "window.WsmRustNative.wireDirect(directButton" in text(page_name)
           and text(page_name).count("await window.WsmConnection.connectStore(url.replace(/handshake$/, ''), options.body, deps)") == 1
+          and text(page_name).count("await window.WsmRustNative.handshake(window.WsmRustInvoke,options.body,secureAdvance") == 1
           and "measurePublic(site, 'webview'" in text(page_name)
           and "measurePublic(site, 'native'" in text(page_name)
+          and "window.WsmRustNative.tryFallback(native" in text(page_name)
           and 'window.WsmTransportMatrix' in text(bundle_name))
     check('safe_report_allowlist',page_name,
           lambda: all(x in text(page_name) for x in ("app_version:'2.3.0.159'", 'origin:origin', 'transport:record.transport',
