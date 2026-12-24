@@ -1,0 +1,7 @@
+# Personal Connection Fix — evidence and scope
+
+This isolated build overlay replaces only the connection-page transport with a six-function connection engine. Public checks use a keyless GET; the sensitive handshake uses one native HTTP request, without redirects, with a bounded timeout. Browser public checks retain fetch. Existing production sources, other pages, and their architecture are not patched. No claim is made about the original failure's cause or successful connection to the user's store.
+
+Local Linux verification: 21 connection/overlay/artifact tests, 40 build-engine tests, 41 doctor tests, and 13 pipeline tests passed. Tests use simulations for platform interactions; the real npm build dependencies and the actual Actions glob implementation were used. Test-only fake material is not included in the build. The official native HTTP dependency internally uses its own stream/channel implementation; no application-level worker, queue, iframe bridge, or sensitive retry is added. Source68 baseline is 567 files, aggregate SHA-256 `7048ae25216273ba2b38305ab99ffbc166a7d6bd423f46abc5788d979151a654`.
+
+Windows build, installation, WebView2, launch, port audit and uninstall are only established by the final workflow evidence, not the Linux tests. Connection to the real store remains a manual test. POS and Attendance remain MANUAL_REQUIRED; Official Release remains BLOCKED. The installer is unsigned.

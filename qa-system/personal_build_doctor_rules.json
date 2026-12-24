@@ -1,0 +1,191 @@
+{
+  "schema_version": 1,
+  "project": "wsm-repair-windows",
+  "purpose": "Pre-dispatch, fail-closed audit of the Personal/Internal Windows build path.",
+  "expected": {
+    "package_manager": "npm",
+    "package_json": "package.json",
+    "node_lockfiles": [
+      "package-lock.json"
+    ],
+    "cargo_manifest": "src-tauri/Cargo.toml",
+    "cargo_lock": "src-tauri/Cargo.lock",
+    "webview_install_mode": "offlineInstaller",
+    "webview_install_modes_allowed": [
+      "offlineInstaller",
+      "embedBootstrapper"
+    ],
+    "tauri_major": 2,
+    "bundle_target": "nsis",
+    "target_triple": "x86_64-pc-windows-msvc",
+    "source_install_modes_allowed": [
+      "downloadBootstrapper",
+      "offlineInstaller",
+      "embedBootstrapper"
+    ]
+  },
+  "commands": {
+    "node_lock_generate": [
+      "npm",
+      "install",
+      "--package-lock-only",
+      "--ignore-scripts",
+      "--no-audit",
+      "--no-fund"
+    ],
+    "node_install": [
+      "npm",
+      "ci",
+      "--no-audit",
+      "--no-fund"
+    ],
+    "cargo_lock_generate": [
+      "cargo",
+      "generate-lockfile"
+    ],
+    "cargo_metadata": [
+      "cargo",
+      "metadata",
+      "--locked",
+      "--format-version",
+      "1"
+    ],
+    "cargo_fetch": [
+      "cargo",
+      "fetch",
+      "--locked"
+    ],
+    "tauri_build": [
+      "npm",
+      "run",
+      "tauri",
+      "build",
+      "--",
+      "--target",
+      "x86_64-pc-windows-msvc",
+      "--no-bundle"
+    ],
+    "tauri_bundle": [
+      "npm",
+      "run",
+      "tauri",
+      "bundle",
+      "--",
+      "--target",
+      "x86_64-pc-windows-msvc",
+      "--bundles",
+      "nsis"
+    ]
+  },
+  "forbidden": {
+    "debug_markers": [
+      "9222",
+      "remote-debugging",
+      "--remote-debugging-port"
+    ],
+    "qa_markers": [
+      "qa-system",
+      "fixtures",
+      "__fixtures__",
+      "mock-api"
+    ],
+    "fixture_globs": [
+      "*.fixture.json",
+      "*.fixture.js",
+      "*.mock.js"
+    ],
+    "http_allowlist_prefixes": [
+      "http://ipc.localhost",
+      "http://127.0.0.1:8765"
+    ],
+    "secret_patterns": [
+      "AKIA[0-9A-Z]{16}",
+      "ghp_[A-Za-z0-9]{20,}",
+      "xox[bap]-[A-Za-z0-9-]{10,}",
+      "sk-[A-Za-z0-9]{20,}",
+      "-----BEGIN [A-Z ]*PRIVATE KEY-----",
+      "Authorization: Bearer [A-Za-z0-9._-]{20,}"
+    ]
+  },
+  "workflow": {
+    "file": ".github/workflows/r26-windows-preflight.yml",
+    "job": "personal-build",
+    "target_input": "target",
+    "target_value": "personal-build",
+    "preflight_job": "r26-preflight",
+    "required_step_names": [
+      "Record source68 baseline hash",
+      "Prepare isolated personal build copy",
+      "Personal Build Doctor",
+      "Install locked dependencies",
+      "Build production executable without bundles",
+      "Static functional and security gate",
+      "Bundle unsigned NSIS installer",
+      "Install personal installer",
+      "Verify WebView2 runtime after install",
+      "Launch and smoke test",
+      "Uninstall personal installer",
+      "Classify personal build status",
+      "Verify source68 remained byte-identical",
+      "Append personal build diagnostic summary",
+      "Upload personal build diagnostics",
+      "Upload personal installer"
+    ],
+    "always_steps": [
+      "Classify personal build status",
+      "Verify source68 remained byte-identical",
+      "Append personal build diagnostic summary",
+      "Upload personal build diagnostics",
+      "Upload personal installer"
+    ],
+    "no_direct_build_install": true,
+    "no_pull_request_trigger": true
+  },
+  "checks": {
+    "expected_ids": [
+      "SRC-01",
+      "SRC-02",
+      "SRC-03",
+      "SRC-04",
+      "NODE-01",
+      "NODE-02",
+      "NODE-03",
+      "NODE-04",
+      "NODE-05",
+      "NODE-06",
+      "RUST-01",
+      "RUST-02",
+      "RUST-03",
+      "RUST-04",
+      "RUST-05",
+      "RUST-06",
+      "WF-01",
+      "WF-02",
+      "WF-03",
+      "WF-04",
+      "WF-05",
+      "WF-06",
+      "WF-07",
+      "SEC-01",
+      "SEC-02",
+      "SEC-03",
+      "SEC-04",
+      "SEC-05",
+      "SEC-06",
+      "SEC-09",
+      "PKG-01",
+      "PKG-02",
+      "PKG-03",
+      "PKG-04",
+      "PKG-05",
+      "ART-01",
+      "ART-02"
+    ]
+  },
+  "verdicts": [
+    "READY_FOR_WINDOWS_RUN",
+    "BLOCKED_LOCAL",
+    "BLOCKED_SOURCE_CHANGE",
+    "BLOCKED_SECURITY"
+  ]
+}

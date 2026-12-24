@@ -54,6 +54,7 @@ jobs:
           python qa-system/validate_gate23_scenario_manifest.py qa-system/gate23-scenarios.json --output parity-evidence/gate23-scenario-contract.json
           python qa-system/validate_azure_clean_vm_orchestrator.py qa-system/run_azure_clean_vm_gate.ps1 --workflow .github/workflows/final-windows-gates.yml --output parity-evidence/azure-clean-vm-contract.json
           python qa-system/run_engineering_readiness.py --project . --output parity-evidence/engineering-readiness.json
+          python qa-system/test_r26_offset.py --output parity-evidence/r26-offset-selftest.json
 
       - name: Create evidence directory and immutable source baseline
         id: gate0_baseline
@@ -238,7 +239,7 @@ jobs:
           $exe = Get-Item "$env:BUILD_ROOT\src-tauri\target\x86_64-pc-windows-msvc\debug\wsm-desktop.exe" -ErrorAction Stop
           $canonical = Get-Content "$env:EVIDENCE\gate23-scenarios.json" -Raw | ConvertFrom-Json
 
-          # R24 mandatory four-scenario preflight. It covers the two already-proven
+          # R26 mandatory four-scenario preflight. It covers the two already-proven
           # native cases plus the larger shell/iframe cases that exposed skeleton
           # capture. Do not run all 125 unless exact parity is 4/4.
           $preflight = Join-Path $env:EVIDENCE 'r23-preflight'
@@ -246,7 +247,7 @@ jobs:
           New-Item -ItemType Directory -Force $preflight | Out-Null
           $preflightKeys = @('800x600/02-club-dashboard','800x600/03-pos','1024x768/02-club-dashboard','1366x768/01-site-dashboard')
           $preflightScenarios = @($canonical.scenarios | Where-Object { $_.key -in $preflightKeys })
-          if ($preflightScenarios.Count -ne 4) { throw 'R24 preflight scenarios are missing from the canonical manifest' }
+          if ($preflightScenarios.Count -ne 4) { throw 'R26 preflight scenarios are missing from the canonical manifest' }
           @{ scenarios=$preflightScenarios } | ConvertTo-Json -Depth 20 | Set-Content "$preflight\gate23-scenarios.json" -Encoding utf8
           $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP 'webview2-profile-r23-preflight'
           Remove-Item $env:WEBVIEW2_USER_DATA_FOLDER -Recurse -Force -ErrorAction SilentlyContinue
@@ -256,18 +257,28 @@ jobs:
           for ($attempt=0; $attempt -lt 60; $attempt++) {
             try { Invoke-RestMethod http://127.0.0.1:9222/json/version -TimeoutSec 2 | Out-Null; $preflightReady=$true; break } catch { Start-Sleep -Milliseconds 500 }
           }
-          if (-not $preflightReady) { Stop-Process $preflightProcess.Id -Force -ErrorAction SilentlyContinue; throw 'R23 preflight WebView2 CDP did not become ready' }
+          if (-not $preflightReady) { Stop-Process $preflightProcess.Id -Force -ErrorAction SilentlyContinue; throw 'R26 preflight WebView2 CDP did not become ready' }
           try {
-            python qa-system/gate23_capture_windows.py --project $env:BUILD_ROOT --evidence $preflight --webview-cdp http://127.0.0.1:9222 --chromium-executable $chromium
-            if ($LASTEXITCODE -ne 0) { throw "R23 two-scenario capture failed with exit code $LASTEXITCODE" }
+            $global:LASTEXITCODE = 0
+            python qa-system/gate23_capture_windows.py --project $env:BUILD_ROOT --evidence $preflight --webview-cdp http://127.0.0.1:9222 --chromium-executable $chromium 2>&1 | Tee-Object -FilePath "$preflight\capture.log"
+            if ($LASTEXITCODE -ne 0) { throw "R26 four-scenario capture failed with exit code $LASTEXITCODE" }
             python qa-system/diagnostic_offset_r26.py --evidence $preflight
             if ($LASTEXITCODE -ne 0) { throw "R26 offset diagnostic failed with exit code $LASTEXITCODE" }
+            if (-not (Test-Path "$preflight\r26-offset-analysis.json")) { throw 'R26 offset analysis artifact is missing' }
             python qa-system/gate2_compare_pairs.py --chromium "$preflight\gate-2-screenshots\chromium" --webview2 "$preflight\gate-2-screenshots\webview2" --scenario-manifest "$preflight\gate23-scenarios.json" --expected-pairs 4 --output "$preflight\gate-2-preflight.json"
             if ($LASTEXITCODE -ne 0) { throw "R26 preflight failed: exact visual parity was not 4/4; full 125 run intentionally blocked" }
           } finally {
             Stop-Process $preflightProcess.Id -Force -ErrorAction SilentlyContinue
             Get-Process wsm-desktop -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             Start-Sleep -Seconds 2
+          }
+
+          # Publish the preflight summary immediately when the preflight passes;
+          # the always() step below regenerates it if a later capture step fails.
+          $preflightSummary = Join-Path $env:EVIDENCE 'R26-WINDOWS-DIAGNOSTIC-SUMMARY.md'
+          python "$env:GITHUB_WORKSPACE\qa-system\publish_r26_diagnostic_summary.py" --evidence "$preflight" --output "$preflightSummary"
+          if (Test-Path $preflightSummary) {
+            Get-Content $preflightSummary -Raw | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
 
           $viewports = @('800x600','1024x768','1366x768','1920x1080','2560x1440')
@@ -311,6 +322,49 @@ jobs:
           $screenshots=@(Get-ChildItem "$env:EVIDENCE\gate-2-screenshots" -Filter *.png -Recurse -File)
           $traces=@(Get-ChildItem "$env:EVIDENCE\gate-3-traces" -Filter *.json -Recurse -File)
           if ($screenshots.Count -ne 250 -or $traces.Count -ne 250) { throw "Merged Gate 2/3 evidence count is invalid: screenshots=$($screenshots.Count), traces=$($traces.Count)" }
+
+      - name: Publish R26 preflight diagnostic summary
+        if: always()
+        shell: pwsh
+        run: |
+          $summaryPath = Join-Path $env:EVIDENCE 'R26-WINDOWS-DIAGNOSTIC-SUMMARY.md'
+          $generatorOutput = python "$env:GITHUB_WORKSPACE\qa-system\publish_r26_diagnostic_summary.py" --evidence "$env:EVIDENCE" --output "$summaryPath" 2>&1
+          if (-not (Test-Path $summaryPath)) {
+            $fallbackLines = @(
+              '# R26 Windows Preflight Diagnostic Summary',
+              '',
+              '- **Status:** the summary generator did not produce a report.',
+              '- **Generator output:**',
+              '',
+              '```text'
+            )
+            $fallbackLines += @($generatorOutput | ForEach-Object { [string]$_ })
+            $fallbackLines += @('```', '', '- **Evidence root:** `' + $env:EVIDENCE + '`', '')
+            Set-Content $summaryPath -Value $fallbackLines -Encoding utf8
+          }
+          if (Test-Path $summaryPath) {
+            $summaryText = Get-Content $summaryPath -Raw
+            $summaryText | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            Write-Host $summaryText
+            Get-Content $summaryPath -Raw
+          } else {
+            Write-Host 'R26 diagnostic summary was not produced.'
+          }
+
+      - name: Upload R26 diagnostic summary artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: r26-diagnostic-summary
+          path: |
+            ${{ env.EVIDENCE }}/R26-WINDOWS-DIAGNOSTIC-SUMMARY.md
+            ${{ env.EVIDENCE }}/r23-preflight/gate-2-preflight.json
+            ${{ env.EVIDENCE }}/r23-preflight/r26-offset-analysis.json
+            ${{ env.EVIDENCE }}/r23-preflight/capture.log
+            ${{ env.EVIDENCE }}/r23-preflight/gate2-runtime-diagnostics/chromium/**/*.json
+            ${{ env.EVIDENCE }}/r23-preflight/gate2-runtime-diagnostics/webview2/**/*.json
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Write Gate 2 blocked artifact when capture fails
         if: failure() && steps.gate23_capture.outcome == 'failure'
