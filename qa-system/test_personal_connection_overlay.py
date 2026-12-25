@@ -73,8 +73,8 @@ class OverlayTests(unittest.TestCase):
             (copy/'package-lock.json').write_text(json.dumps({'packages':{'node_modules/@tauri-apps/cli':{'version':'2.13.1'}}}),encoding='utf8')
             (copy/'node_modules/@tauri-apps/cli/package.json').write_text(json.dumps({'version':'2.13.1'}),encoding='utf8')
             lock=copy/'src-tauri/Cargo.lock';lock.write_text('version = 4\n[[package]]\nname = "tauri-plugin-http"\nversion = "2.10.0"\n[[package]]\nname = "tauri"\nversion = "2.13.0"\n',encoding='utf8')
-            metadata={'packages':[{'name':'tauri-plugin-http','version':'2.10.0','id':'http-id'},{'name':'tauri','version':'2.13.0','id':'tauri-id'}],
-                      'resolve':{'nodes':[{'id':'http-id','features':['rustls-tls-native-roots','http2','charset','system-proxy']}]}}
+            metadata={'packages':[{'name':'tauri-plugin-http','version':'2.10.0','id':'http-id'},{'name':'tauri','version':'2.13.0','id':'tauri-id'}, {'name':'reqwest','version':'0.12.16','id':'req-id'},{'name':'wsm-desktop','version':'2.3.0','id':'root-id'}],
+                      'resolve':{'root':'root-id','nodes':[{'id':'http-id','dependencies':['req-id'],'features':['rustls-tls-native-roots','http2','charset','system-proxy']},{'id':'req-id','features':['rustls-tls-native-roots']},{'id':'root-id','dependencies':['http-id'],'features':[]}]}}
             report=build_engine.connection_version_audit(copy,modules,metadata)
             self.assertEqual(report['status'],'PASS');self.assertEqual(report['rust_tauri'],'2.13.0')
             self.assertEqual(report['cargo_lock_sha256'],hashlib.sha256(lock.read_bytes()).hexdigest())
@@ -166,7 +166,7 @@ class OverlayTests(unittest.TestCase):
             self.assertEqual(engine.state_static_gate()['status'],build_engine.BLOCKED)
             report=json.loads((evidence/'connection-security-audit.json').read_text())
             self.assertFalse(next(x for x in report['checks'] if x['id']=='packaged_asset_hygiene')['passed'])
-            self.assertIn('Traceback',next(x for x in report['checks'] if x['id']=='overlay_security_invariants')['evidence']['traceback'])
+            self.assertTrue(next(x for x in report['checks'] if x['id']=='overlay_security_invariants')['evidence']['traceback_sanitized'])
 
     def test_static_gate_controls_invalid_and_missing_inputs(self):
         with tempfile.TemporaryDirectory(prefix='wsm-invalid-gate-') as folder:
@@ -187,7 +187,7 @@ class OverlayTests(unittest.TestCase):
                     report=json.loads((evidence/'connection-security-audit.json').read_text())
                     self.assertTrue(any(not item['passed'] for item in report['checks']))
                     for item in report['checks']:
-                        if item['problem']=='STATIC_GATE_INTERNAL_ERROR':self.assertIn('Traceback',item['evidence']['traceback'])
+                        if item['problem']=='STATIC_GATE_INTERNAL_ERROR':self.assertTrue(item['evidence']['traceback_sanitized'])
                 finally:path.write_bytes(original)
             path=copy/'wsm-app/dist/personal-connection-bundle.js';saved=path.read_bytes();path.unlink()
             self.assertEqual(engine.state_static_gate()['status'],build_engine.BLOCKED)
@@ -198,7 +198,7 @@ class OverlayTests(unittest.TestCase):
                 except OSError:self.skipTest('symlinks unavailable')
                 self.assertEqual(engine.state_static_gate()['status'],build_engine.BLOCKED)
                 details=json.loads((evidence/'connection-security-audit.json').read_text())
-                self.assertTrue(any('outside build copy' in item['evidence'].get('exception_repr','') for item in details['checks']))
+                self.assertTrue(any(item['evidence'].get('safe_exception_message') == 'OVERLAY_INPUT_OUTSIDE_COPY' for item in details['checks']))
             finally:path.unlink(missing_ok=True)
 
     def test_packaged_engine_behavior_without_real_network(self):
@@ -257,12 +257,12 @@ vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),ctx);const e=ctx.wind
             engine=build_engine.Engine(target.PROTECTED,self.copy,evidence,connection_overlay_modules=Path(DEPS))
             self.assertEqual(engine.state_static_gate()['status'],build_engine.BLOCKED)
             details=json.loads((evidence/'connection-overlay-failure.json').read_text())
-            self.assertIn('Traceback',details['evidence']['traceback'])
-            self.assertEqual(details['evidence']['exception_type'],'FileNotFoundError')
+            self.assertTrue(details['traceback_sanitized'])
+            self.assertEqual(details['exception_type'],'FileNotFoundError')
 
     def test_http_feature_resolution(self):
-        payload={'packages':[{'name':'tauri-plugin-http','version':'2.10.0','id':'test'}],
-                 'resolve':{'nodes':[{'id':'test','features':['rustls-tls-native-roots','http2','charset','system-proxy']}]}}
+        payload={'packages':[{'name':'tauri-plugin-http','version':'2.10.0','id':'test'},{'name':'reqwest','version':'0.12.16','id':'req-id'},{'name':'wsm-desktop','version':'2.3.0','id':'root-id'}],
+                 'resolve':{'root':'root-id','nodes':[{'id':'test','dependencies':['req-id'],'features':['rustls-tls-native-roots','http2','charset','system-proxy']},{'id':'req-id','features':['rustls-tls-native-roots']},{'id':'root-id','dependencies':['test'],'features':[]}]}}
         self.assertEqual(target.verify_resolved_http_features(payload)['plugin_version'],'2.10.0')
         payload['resolve']['nodes'][0]['features'].append('cookies')
         with self.assertRaises(ValueError):target.verify_resolved_http_features(payload)

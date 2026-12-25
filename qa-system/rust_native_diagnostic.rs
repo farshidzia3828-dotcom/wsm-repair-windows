@@ -125,6 +125,24 @@ fn failed(mut diagnostic: SafeDiagnostic, start: std::time::Instant,
     DiagnosticOutcome { diagnostic, application: None }
 }
 
+// Validate the complete application success contract before exposing a payload.
+fn valid_handshake_schema(value: &serde_json::Value) -> bool {
+    let value = match value.get("data") {
+        Some(inner) if inner.is_object() => inner,
+        _ => value,
+    };
+    if !value.is_object() { return false; }
+    let nonempty = |name: &str| value.get(name).and_then(|x| x.as_str()).map_or(false, |s| !s.is_empty());
+    if !nonempty("token") || !nonempty("refresh_token") { return false; }
+    match value.get("login_required").and_then(|x| x.as_bool()) {
+        Some(true) => value.get("device_id").and_then(|x| x.as_u64()) == Some(0)
+            && value.get("signing_key").and_then(|x| x.as_str()) == Some(""),
+        Some(false) => value.get("device_id").and_then(|x| x.as_u64()).map_or(false, |id| id > 0)
+            && nonempty("signing_key"),
+        None => false,
+    }
+}
+
 async fn execute(input: Option<HandshakeInput>) -> DiagnosticOutcome {
     let start = std::time::Instant::now();
     let mut diagnostic = empty_diagnostic(start);
@@ -217,20 +235,53 @@ async fn execute(input: Option<HandshakeInput>) -> DiagnosticOutcome {
             _ => None,
         };
     }
-    diagnostic.schema_category = if (200..300).contains(&status) { if is_post { "HANDSHAKE_JSON" } else if parsed.get("namespace").and_then(|v| v.as_str()) == Some("wsm/v1") && parsed.get("routes").and_then(|v| v.as_object()).is_some() { "PUBLIC_API_VALID" } else { "PUBLIC_API_INVALID" } } else { "HTTP_ERROR" };
+    let valid_post = is_post && (200..300).contains(&status) && valid_handshake_schema(&parsed);
+    diagnostic.schema_category = if (200..300).contains(&status) { if is_post { if valid_post { "HANDSHAKE_JSON" } else { "MALFORMED_SUCCESS" } } else if parsed.get("namespace").and_then(|v| v.as_str()) == Some("wsm/v1") && parsed.get("routes").and_then(|v| v.as_object()).is_some() { "PUBLIC_API_VALID" } else { "PUBLIC_API_INVALID" } } else { "HTTP_ERROR" };
     diagnostic.elapsed_ms = start.elapsed().as_millis().min(u64::MAX as u128) as u64;
-    let application = if is_post && (200..300).contains(&status) { Some(parsed) } else { None };
+    let application = if valid_post { Some(parsed) } else { None };
     DiagnosticOutcome { diagnostic, application }
 }
 
-#[tauri::command]
-pub async fn wsm_diagnostic_public_get(window: tauri::WebviewWindow) -> Result<DiagnosticOutcome, &'static str> {
-    if window.label() != "main" { return Err("COMMAND_NOT_ALLOWED"); }
-    Ok(execute(None).await)
+// A single short-lived proof, bound to the validated main-window attempt.
+// It contains no credentials or response data and is consumed before the POST.
+struct AttemptProof { id: String, issued: std::time::Instant }
+struct AttemptGate { generation: u64, proof: Option<AttemptProof> }
+static ATTEMPT_GATE: std::sync::Mutex<AttemptGate> = std::sync::Mutex::new(AttemptGate { generation: 0, proof: None });
+const PROOF_LIFETIME_SECONDS: u64 = 60;
+fn valid_attempt_id(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 #[tauri::command]
-pub async fn wsm_diagnostic_handshake_post(window: tauri::WebviewWindow, input: HandshakeInput) -> Result<DiagnosticOutcome, &'static str> {
-    if window.label() != "main" { return Err("COMMAND_NOT_ALLOWED"); }
+pub async fn wsm_diagnostic_public_get(window: tauri::WebviewWindow, attempt_id: String) -> Result<DiagnosticOutcome, &'static str> {
+    if window.label() != "main" || !valid_attempt_id(&attempt_id) { return Err("COMMAND_NOT_ALLOWED"); }
+    let generation = {
+        let mut gate = ATTEMPT_GATE.lock().map_err(|_| "COMMAND_NOT_ALLOWED")?;
+        gate.generation = gate.generation.checked_add(1).ok_or("COMMAND_NOT_ALLOWED")?;
+        gate.proof = None;
+        gate.generation
+    };
+    let outcome = execute(None).await;
+    let diagnostic = &outcome.diagnostic;
+    let passed = diagnostic.response_received && diagnostic.http_status.map_or(false, |s| (200..300).contains(&s))
+        && !diagnostic.redirect_detected && diagnostic.json_parse_result == "SUCCESS"
+        && diagnostic.schema_category == "PUBLIC_API_VALID";
+    if passed {
+        let mut gate = ATTEMPT_GATE.lock().map_err(|_| "COMMAND_NOT_ALLOWED")?;
+        if gate.generation == generation { gate.proof = Some(AttemptProof { id: attempt_id, issued: std::time::Instant::now() }); }
+    }
+    Ok(outcome)
+}
+
+#[tauri::command]
+pub async fn wsm_diagnostic_handshake_post(window: tauri::WebviewWindow, input: HandshakeInput, attempt_id: String) -> Result<DiagnosticOutcome, &'static str> {
+    if window.label() != "main" || !valid_attempt_id(&attempt_id) { return Err("COMMAND_NOT_ALLOWED"); }
+    {
+        let mut gate = ATTEMPT_GATE.lock().map_err(|_| "COMMAND_NOT_ALLOWED")?;
+        let proof = gate.proof.take().ok_or("NATIVE_DIAGNOSTIC_REQUIRED")?;
+        if proof.id != attempt_id || proof.issued.elapsed() > std::time::Duration::from_secs(PROOF_LIFETIME_SECONDS) {
+            return Err("NATIVE_DIAGNOSTIC_REQUIRED");
+        }
+    }
     Ok(execute(Some(input)).await)
 }

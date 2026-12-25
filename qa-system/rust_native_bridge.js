@@ -22,20 +22,15 @@ function safeMetadata(raw) {
     response_received:d.response_received===true,elapsed_ms:Number.isFinite(d.elapsed_ms)?Math.max(0,Math.min(300000,Math.round(d.elapsed_ms))):0,
     http_status:status, content_type_category:['JSON_DECLARED','HTML_DECLARED','TEXT','UNKNOWN'].includes(d.content_type_category)?d.content_type_category:'UNKNOWN',
     redirect_detected:d.redirect_detected===true,json_parse_result:['SUCCESS','FAILURE','NOT_ATTEMPTED'].includes(d.json_parse_result)?d.json_parse_result:'NOT_ATTEMPTED',
-    schema_category:['PUBLIC_API_VALID','PUBLIC_API_INVALID','HANDSHAKE_JSON','HTTP_ERROR','REDIRECT','INVALID_JSON','BODY_LIMIT_EXCEEDED','INVALID_INPUT','NO_RESPONSE'].includes(d.schema_category)?d.schema_category:'NO_RESPONSE',
+    schema_category:['PUBLIC_API_VALID','PUBLIC_API_INVALID','HANDSHAKE_JSON','MALFORMED_SUCCESS','HTTP_ERROR','REDIRECT','INVALID_JSON','BODY_LIMIT_EXCEEDED','INVALID_INPUT','NO_RESPONSE'].includes(d.schema_category)?d.schema_category:'NO_RESPONSE',
     wp_error_code:CODES.has(d.wp_error_code)?d.wp_error_code:null,safe_error:error};
 }
-async function tryFallback(native, invoke) {
-  if (!native || native.attempted!==true || native.success===true || native.response_received!==false || typeof invoke!=='function') return null;
-  try { const result=await invoke('wsm_diagnostic_public_get'); return safeMetadata(result && result.diagnostic); }
-  catch (_) { return safeMetadata(null); }
-}
-async function handshake(invoke, body, observe, record) {
+async function performHandshake(invoke, attemptId, body, observe, record) {
   let input;
   try { input=JSON.parse(body); } catch (_) { throw {category:'INVALID_RESPONSE'}; }
   observe('H04_REQUEST_CREATED',{}); observe('H05_REQUEST_DISPATCHED',{});
   let result;
-  try { result=await invoke('wsm_diagnostic_handshake_post',{input}); }
+  try { result=await invoke('wsm_diagnostic_handshake_post',{input,attemptId}); }
   catch (_) { observe('TRANSPORT_INVOCATION_RETURNED',{}); throw {category:'TRANSPORT_OUTCOME_UNKNOWN_NO_RESPONSE'}; }
   const d=safeMetadata(result && result.diagnostic); record(d);
   if (!d.response_received || d.http_status===null) { observe('TRANSPORT_INVOCATION_RETURNED',{}); throw {category:'TRANSPORT_OUTCOME_UNKNOWN_NO_RESPONSE'}; }
@@ -60,8 +55,51 @@ async function handshake(invoke, body, observe, record) {
   if(d.json_parse_result!=='NOT_ATTEMPTED') observe('H09_RESPONSE_CLASSIFIED',{content_type_category:d.content_type_category,json_parse_result:d.json_parse_result,wp_error_code:code,schema_category:code?'WP_REST_ERROR':d.json_parse_result==='SUCCESS'?'UNKNOWN_JSON':'NON_JSON',schema_valid:false,missing_field_count:0,diagnostic_category:category});
   throw {category,httpStatus:status,serverCode:code};
 }
+// One gate is private to the page. It never stores request or response data.
+function createGate(invoke, random) {
+  let state='IDLE', current=null, generation=0, sequence=0;
+  const matches = id => typeof id==='string' && id===current;
+  function begin() {
+    if (state==='DIAGNOSTIC_RUNNING' || state==='HANDSHAKE_RUNNING' || sequence>=0xffffffff) return null;
+    if (!random || typeof random.getRandomValues!=='function' || typeof invoke!=='function') return null;
+    const bytes=new Uint8Array(12);
+    try { random.getRandomValues(bytes); } catch (_) { state='DIAGNOSTIC_FAILED'; return null; }
+    sequence++; generation++;
+    current=Array.from(bytes,x=>x.toString(16).padStart(2,'0')).join('')+sequence.toString(16).padStart(8,'0');
+    state='IDLE'; return current;
+  }
+  async function diagnose(id) {
+    if (!matches(id) || state!=='IDLE') return {passed:false,diagnostic:null};
+    state='DIAGNOSTIC_RUNNING'; const serial=generation;
+    let raw, timer;
+    try {
+      const deadline=new Promise((_,reject)=>{ timer=setTimeout(()=>reject(null),20000); });
+      raw=await Promise.race([invoke('wsm_diagnostic_public_get',{attemptId:id}),deadline]);
+    } catch (_) { if (serial===generation) state='DIAGNOSTIC_FAILED'; return {passed:false,diagnostic:null}; }
+    finally { if (timer!==undefined) clearTimeout(timer); }
+    if (serial!==generation || !matches(id) || state!=='DIAGNOSTIC_RUNNING') return {passed:false,diagnostic:null};
+    const d=safeMetadata(raw && raw.diagnostic);
+    const passed=d.invocation_accepted && d.response_received && d.network_dispatch_confirmed===true &&
+      d.http_status>=200 && d.http_status<300 && !d.redirect_detected &&
+      d.json_parse_result==='SUCCESS' && d.schema_category==='PUBLIC_API_VALID';
+    state=passed?'DIAGNOSTIC_PASSED':'DIAGNOSTIC_FAILED';
+    return {passed,diagnostic:d};
+  }
+  async function handshake(id, body, observe, record) {
+    if (!matches(id) || state!=='DIAGNOSTIC_PASSED') throw {category:'NATIVE_DIAGNOSTIC_REQUIRED'};
+    state='HANDSHAKE_RUNNING'; const serial=generation;
+    try {
+      const result=await performHandshake(invoke,id,body,observe,record);
+      if (serial!==generation || !matches(id)) throw {category:'NATIVE_ATTEMPT_STALE'};
+      state='HANDSHAKE_COMPLETE'; return result;
+    } catch (error) { if(serial===generation)state='DIAGNOSTIC_FAILED'; throw error; }
+  }
+  function cancel(id) { if(matches(id)) { generation++; current=null; state='DIAGNOSTIC_FAILED'; } }
+  function snapshot() { return {state}; }
+  return Object.freeze({begin,diagnose,handshake,cancel,snapshot});
+}
 function wireDirect(button, canRun, submit) {
   let pending=false;
   button.addEventListener('click',function(){if(pending||!canRun())return;pending=true;try {submit();} finally {pending=false;}});
 }
-module.exports=Object.freeze({safeMetadata,tryFallback,handshake,wireDirect,createReport,serializeReport});
+module.exports=Object.freeze({safeMetadata,createGate,wireDirect,createReport,serializeReport});

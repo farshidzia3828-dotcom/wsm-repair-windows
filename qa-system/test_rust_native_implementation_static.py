@@ -24,15 +24,18 @@ class ImplementationChecks(unittest.TestCase):
             self.assertNotIn(bad,RUST)
         self.assertIn('rustls-tls-native-roots',OVERLAY)
     def test_wiring_and_report_boundary(self):
-        for x in ('wsm-direct-handshake', 'window.WsmRustNative.wireDirect(', 'window.WsmRustNative.tryFallback(', 'window.WsmRustNative.handshake(', 'secureAttempt.rust_handshake=d', 'window.WsmRustInvoke=invoke'):
+        for x in ('wsm-direct-handshake', 'window.WsmRustNative.wireDirect(', 'window.WsmRustNative.createGate(', 'nativeGate.diagnose(attemptId)', 'nativeGate.handshake(attemptId,', 'secureAttempt.rust_handshake=d', 'window.WsmRustInvoke=invoke'):
             self.assertIn(x,OVERLAY)
         self.assertIn('window.WsmRustNative.serializeReport(secureAttempt)',OVERLAY)
         self.assertEqual(OVERLAY.count('window.WsmRustNative.createReport(),{'),1)
         self.assertNotIn('secureAttempt.application',OVERLAY)
         self.assertIn('safeReports.has(report)',BRIDGE)
-        self.assertIn("invoke('wsm_diagnostic_public_get')",BRIDGE)
-        self.assertIn("invoke('wsm_diagnostic_handshake_post',{input})",BRIDGE)
-        safe=BRIDGE.split('function safeMetadata(',1)[1].split('async function tryFallback(',1)[0]
+        self.assertIn("invoke('wsm_diagnostic_public_get',{attemptId:id})",BRIDGE)
+        self.assertIn("invoke('wsm_diagnostic_handshake_post',{input,attemptId})",BRIDGE)
+        self.assertEqual(BRIDGE.count("invoke('wsm_diagnostic_handshake_post'"),1)
+        self.assertIn("state!=='DIAGNOSTIC_PASSED'",BRIDGE)
+        self.assertIn("gate.proof.take()",RUST)
+        safe=BRIDGE.split('function safeMetadata(',1)[1].split('async function performHandshake(',1)[0]
         self.assertNotIn('application',safe)
         self.assertNotIn('token',safe)
         self.assertNotIn('input',safe)

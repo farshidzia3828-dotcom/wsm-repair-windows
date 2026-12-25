@@ -90,8 +90,34 @@ def write_workflow(path: Path, steps: list[dict], *, trigger: str = "workflow_di
         },
     }
     path.parent.mkdir(parents=True, exist_ok=True)
-    import yaml  # type: ignore
-    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    try:
+        import yaml  # type: ignore
+    except ModuleNotFoundError:
+        # This test fixture has a deliberately narrow shape; produce valid YAML
+        # without a dependency so the doctor's real text fallback is exercised.
+        lines = ['name: R26 Windows Preflight Diagnostic', 'on:', f'  {trigger}:']
+        if inputs:
+            lines.extend(['    inputs:', '      target:', '        type: choice',
+                          '        options: [preflight, personal-build]'])
+        else:
+            lines[-1] += ' {}'
+        lines.extend(['jobs:', '  r26-preflight:', "    if: ${{ inputs.target != 'personal-build' }}",
+                      '    runs-on: windows-2025', '    steps: []', '  personal-build:',
+                      '    needs: r26-preflight', "    if: ${{ always() && inputs.target == 'personal-build' }}",
+                      '    runs-on: windows-2025', '    steps:'])
+        for step in steps:
+            name = step['name']
+            if '\n' in name or ':' in name:
+                raise ValueError('unsupported test step name')
+            lines.append('      - name: ' + name)
+            if step.get('if') is not None:
+                lines.append('        if: ' + str(step['if']))
+            if 'run' in step:
+                lines.append('        run: |')
+                lines.extend('          ' + line for line in step['run'].splitlines())
+        path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    else:
+        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     return path
 
 

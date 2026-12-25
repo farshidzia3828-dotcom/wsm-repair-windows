@@ -262,7 +262,13 @@ class Engine:
         self.mode = mode
         self.connection_overlay_modules = connection_overlay_modules.resolve() if connection_overlay_modules else None
         self.runner = runner or Runner()
-        self.evidence.mkdir(parents=True, exist_ok=True)
+        self._evidence_init_error = None
+        try:
+            self.evidence.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            if self.connection_overlay_modules is None:
+                raise
+            self._evidence_init_error = exc
         self._started: dict[str, float] = {}
         self.records: list[dict] = []
         self.artifacts: dict[str, str] = {}
@@ -367,30 +373,57 @@ class Engine:
         return self._ok("PREFLIGHT", evidence=integrity)
 
     def state_copy_source(self, attempt: int = 0) -> dict:
-        if self.copy.exists() and any(self.copy.iterdir()):
-            if self.connection_overlay_modules is not None:
-                return self._blocked("COPY_SOURCE", problem="connection overlay refuses reuse of an existing build copy")
-            return self._ok("COPY_SOURCE", evidence={"mode": "reused"})
-        if self.copy.exists():
-            shutil.rmtree(self.copy)
-        self.copy.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(self.source, self.copy, ignore=shutil.ignore_patterns("node_modules", "target", ".git"))
-        evidence = {"mode": "copied", "files": len(manifest(self.copy))}
-        if self.connection_overlay_modules is not None:
-            try:
-                from personal_connection_overlay import overlay
-                audit = overlay(self.copy, self.connection_overlay_modules)
-                evidence["connection_overlay"] = audit
-                (self.evidence / "connection-overlay.json").write_text(
-                    json.dumps(audit, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-                capability = connection_capability_audit(self.copy)
-                (self.evidence / "capability-final-redacted.json").write_text(
-                    json.dumps(capability, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-                if not capability['passed']:
-                    return self._blocked("COPY_SOURCE", problem="connection capability validation failed")
-            except Exception as exc:  # fail closed; never continue with an unpatched build
-                return self._blocked("COPY_SOURCE", problem=f"connection overlay failed: {type(exc).__name__}")
-        return self._ok("COPY_SOURCE", evidence=evidence)
+        if self.connection_overlay_modules is None:
+            if self.copy.exists() and any(self.copy.iterdir()):
+                return self._ok("COPY_SOURCE", evidence={"mode": "reused"})
+            if self.copy.exists(): shutil.rmtree(self.copy)
+            self.copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(self.source, self.copy, ignore=shutil.ignore_patterns("node_modules", "target", ".git"))
+            return self._ok("COPY_SOURCE", evidence={"mode": "copied", "files": len(manifest(self.copy))})
+        from overlay_failure_evidence import OverlayObserver, failure_evidence, persist_failure, EvidenceWriteError, _write
+        observer = OverlayObserver()
+        observer.evidence = self.evidence
+        try:
+            if self._evidence_init_error is not None:
+                raise self._evidence_init_error
+            observer.set_stage('O00_START')
+            protected = (REPO_ROOT / 'source68' / 'wp-store-manager').resolve()
+            if any(self.copy == root or self.copy.is_relative_to(root) or root.is_relative_to(self.copy)
+                   for root in (self.source, protected)):
+                raise ValueError('SOURCE_ISOLATION_FAILURE')
+            if self.copy.exists() and any(self.copy.iterdir()):
+                raise ValueError('SOURCE_ISOLATION_FAILURE')
+            if self.copy.exists(): shutil.rmtree(self.copy)
+            self.copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(self.source, self.copy, ignore=shutil.ignore_patterns("node_modules", "target", ".git"))
+            evidence = {"mode": "copied", "files": len(manifest(self.copy))}
+            from personal_connection_overlay import overlay
+            audit = overlay(self.copy, self.connection_overlay_modules, observer=observer)
+            evidence["connection_overlay"] = audit
+            _write(self.evidence / "connection-overlay.json", audit)
+            capability = connection_capability_audit(self.copy)
+            _write(self.evidence / "capability-final-redacted.json", capability)
+            if not capability['passed']:
+                raise ValueError('CAPABILITY_BASELINE_MISMATCH')
+            return self._ok("COPY_SOURCE", evidence=evidence)
+        except Exception as exc:  # Fail closed. Persist only allowlisted information.
+            details = failure_evidence(exc, observer, self.copy, self.source,
+                                       self.connection_overlay_modules, manifest, aggregate)
+            if self._evidence_init_error is not None:
+                details['safe_exception_message'] = 'OVERLAY_EVIDENCE_WRITE_FAILURE'
+            location = persist_failure(self.evidence, details, force_fallback=isinstance(exc, EvidenceWriteError) or self._evidence_init_error is not None)
+            if location == 'connection-overlay-failure.json':
+                try:
+                    _write(self.evidence / "connection-dependency-versions.json", details['node_dependency_versions'])
+                    integrity = self.evidence / "source-integrity.json"
+                    if not integrity.exists():
+                        _write(integrity, {"source_hash_before":details['source_hash'],
+                            "canonical_match":details['source_hash'] == CANONICAL_SOURCE_HASH})
+                except (OSError, ValueError, TypeError):
+                    # Preserve the primary report and surface the evidence failure.
+                    location = persist_failure(self.evidence, details, force_fallback=True)
+            return self._blocked("COPY_SOURCE", problem="connection overlay failed: " + details['safe_exception_message'],
+                                 evidence={"failure_report":location,"overlay_stage":details['overlay_stage']})
 
     def state_prepare_config(self, attempt: int = 0) -> dict:
         if self.mode not in {"offlineInstaller", "embedBootstrapper"}:
@@ -697,18 +730,16 @@ class Engine:
                 if not report["passed"]:
                     failed = [item["id"] for item in report["checks"] if not item["passed"]]
                     return self._blocked("STATIC_GATE", problem="connection checks failed: " + ", ".join(failed),
-                                         evidence={"audit_report": str(report_path)})
+                                         evidence={"audit_report": "connection-security-audit.json"})
             except Exception as exc:
-                import traceback
-                trace = traceback.format_exc()
-                details = {"id": "connection_overlay_verification", "passed": False,
-                           "file": str(self.copy), "evidence": {"exception_type": type(exc).__name__,
-                           "exception_repr": repr(exc), "traceback": trace},
-                           "problem": str(exc), "remediation": "Inspect the failing verification check."}
-                (self.evidence / "connection-overlay-failure.json").write_text(
-                    json.dumps(details, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-                return self._blocked("STATIC_GATE", problem=f"connection overlay verification failed: {type(exc).__name__}",
-                                     evidence={"failure_report": str(self.evidence / "connection-overlay-failure.json")})
+                from overlay_failure_evidence import OverlayObserver, failure_evidence, persist_failure
+                observer = OverlayObserver()
+                observer.stage = 'O13_OVERLAY_VERIFY_PASS'
+                details = failure_evidence(exc, observer, self.copy, self.source,
+                                           self.connection_overlay_modules, manifest, aggregate)
+                location = persist_failure(self.evidence, details)
+                return self._blocked("STATIC_GATE", problem="connection overlay verification failed: " + details['safe_exception_message'],
+                                     evidence={"failure_report": location})
         command = [sys.executable, str(HERE / "personal_build_gate.py"),
                    "--exe", self.artifacts.get("executable", ""),
                    "--project", str(self.copy),
@@ -1081,6 +1112,10 @@ class Engine:
         repository = os.environ.get("GITHUB_REPOSITORY", "")
         run_url = f"{server}/{repository}/actions/runs/{run_id}" if run_id and repository else "not available in this local run"
         commit = os.environ.get("GITHUB_SHA", "not available in this local run")
+        if self.connection_overlay_modules is not None:
+            # Environment values are not safe to echo into diagnostic artifacts.
+            run_url = 'redacted'
+            commit = 'redacted'
         lines = [
             "# Personal Build Engine",
             "",
@@ -1089,7 +1124,7 @@ class Engine:
             f"- Run: {run_url}",
             f"- Source hash before: `{state['artifacts'].get('source_hash_before') or 'not recorded'}`",
             f"- Source hash after: `{state['artifacts'].get('source_hash_after') or 'not recorded'}`",
-            f"- Evidence directory: `{self.evidence}`",
+            f"- Evidence directory: `{'.' if self.connection_overlay_modules is not None else self.evidence}`",
             f"- Installer: `{installer.get('path', 'none')}`",
             f"- Installer size: {installer.get('size', 'n/a')} bytes",
             f"- Installer SHA-256: `{installer.get('sha256', 'n/a')}`",
@@ -1144,12 +1179,32 @@ class Engine:
 
     # -- driver ------------------------------------------------------------
     def run(self) -> dict:
+        def evidence_failure(exc):
+            from overlay_failure_evidence import OverlayObserver, failure_evidence, persist_failure
+            observer = OverlayObserver()
+            previous = next((r.get('evidence') or {} for r in reversed(self.records)
+                             if r.get('state') == 'COPY_SOURCE'), {})
+            observer.stage = previous.get('overlay_stage', 'O00_START')
+            details = failure_evidence(exc, observer, self.copy, self.source,
+                                       self.connection_overlay_modules, manifest, aggregate)
+            details['safe_exception_message'] = 'OVERLAY_EVIDENCE_WRITE_FAILURE'
+            persist_failure(self.evidence, details, force_fallback=True)
+            return {'status': BLOCKED, 'states': self.records, 'remediations': [],
+                    'artifacts': {'artifact_error':'ARTIFACT_EVIDENCE_WRITE_FAILURE'}, 'installer': None}
+
+        if self._evidence_init_error is not None:
+            return evidence_failure(self._evidence_init_error)
         states = {name: getattr(self, f"state_{name.lower()}") for name in STATES}
         for name in STATES:
             fn = states[name]
             retryable = self.connection_overlay_modules is None and name in {"RESOLVE_NODE_LOCK", "RESOLVE_CARGO_LOCK"}
             record = self._execute(name, fn, retryable=retryable)
             self.artifacts.setdefault("source_hash_before", aggregate(manifest(self.source)))
+            if (name == "COPY_SOURCE" and record["status"] == BLOCKED and
+                (record.get("evidence") or {}).get("failure_report") in ("sibling-fallback", "stderr-only")):
+                # Do not attempt more writes into a known-broken evidence directory.
+                return {"status": BLOCKED, "states": self.records, "remediations": [],
+                        "artifacts": {}, "installer": None}
             if record["status"] == BLOCKED:
                 self.final_status = BLOCKED
                 cleanup = None
@@ -1171,23 +1226,30 @@ class Engine:
         if not any(record["state"] == "PACKAGE_ARTIFACTS" for record in self.records):
             try:
                 self._finalize_artifacts()
-            except Exception as exc:  # noqa: BLE001 - failure evidence must still be emitted
-                self.artifacts["artifact_error"] = f"{type(exc).__name__}: {exc}"
-        self.artifacts["source_hash_after"] = aggregate(manifest(self.source))
-        integrity = {"source_hash_before": self.artifacts.get("source_hash_before"),
-                     "source_hash_after": self.artifacts["source_hash_after"],
-                     "file_count": len(manifest(self.source))}
-        (self.evidence / "source-integrity.json").write_text(json.dumps(integrity, indent=2) + "\n", encoding="utf-8")
-        state = {
-            "status": self.final_status,
-            "states": self.records,
-            "remediations": self.remediations,
-            "artifacts": self.artifacts,
-            "installer": self.installer,
-        }
-        self._write_report(state)
-        (self.evidence / "personal-build-engine-state.json").write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        return state
+            except Exception as exc:  # failure evidence must still be emitted
+                self.artifacts["artifact_error"] = "ARTIFACT_FINALIZATION_FAILED"
+                if self.connection_overlay_modules is not None:
+                    return evidence_failure(exc)
+        try:
+            self.artifacts["source_hash_after"] = aggregate(manifest(self.source))
+            integrity = {"source_hash_before": self.artifacts.get("source_hash_before"),
+                         "source_hash_after": self.artifacts["source_hash_after"],
+                         "file_count": len(manifest(self.source))}
+            (self.evidence / "source-integrity.json").write_text(json.dumps(integrity, indent=2) + "\n", encoding="utf-8")
+            state = {
+                "status": self.final_status,
+                "states": self.records,
+                "remediations": self.remediations,
+                "artifacts": self.artifacts,
+                "installer": self.installer,
+            }
+            self._write_report(state)
+            (self.evidence / "personal-build-engine-state.json").write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            return state
+        except (OSError, ValueError, TypeError) as exc:
+            if self.connection_overlay_modules is None:
+                raise
+            return evidence_failure(exc)
 
 
 def main() -> int:

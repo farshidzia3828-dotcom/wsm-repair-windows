@@ -5,11 +5,13 @@ import base64
 import hashlib
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from overlay_failure_evidence import OverlayObserver
 
 HERE = Path(__file__).resolve().parent
 PROTECTED = (HERE.parent/'source68'/'wp-store-manager').resolve()
@@ -20,33 +22,87 @@ AUDITED_FILES = ('wsm-app/dist/connect.html', 'wsm-app/dist/personal-connection-
                  'src-tauri/Cargo.toml', 'src-tauri/capabilities/default.json', 'src-tauri/capabilities/wsm-rust-native.json', 'src-tauri/permissions/wsm-rust-native.toml', 'src-tauri/src/wsm_rust_native.rs', 'src-tauri/src/lib.rs')
 
 
-def replace_once(text, old, new):
-    if text.count(old) != 1: raise ValueError('unexpected connection-page anchor')
+def replace_once(text, old, new, code='CONNECTION_SCRIPT_MISSING'):
+    if text.count(old) != 1: raise ValueError(code)
     return text.replace(old, new, 1)
 
 
-def overlay(copy: Path, node_modules: Path):
+def choose_esbuild(node_modules: Path, platform_name=None, machine=None, node_executable=None):
+    """Prefer the exact platform package binary; optional node fallback is explicit."""
+    root = Path(node_modules).resolve()
+    system = sys.platform if platform_name is None else platform_name
+    arch = (platform.machine() if machine is None else machine).lower()
+    arch = {'amd64':'x64','x86_64':'x64','aarch64':'arm64','arm64':'arm64','i386':'ia32','i686':'ia32'}.get(arch,arch)
+    os_name = 'win32' if system.startswith('win') else ('darwin' if system == 'darwin' else ('linux' if system.startswith('linux') else None))
+    if os_name is None or arch not in ('x64','arm64','ia32'):
+        raise ValueError('ESBUILD_EXECUTABLE_MISSING')
+    binary = root / ('@esbuild/'+os_name+'-'+arch) / ('esbuild.exe' if os_name == 'win32' else 'bin/esbuild')
+    if binary.is_file() and (os_name == 'win32' or os.access(binary,os.X_OK)):
+        return [str(binary)], binary
+    entry = root/'esbuild/bin/esbuild'
+    node = node_executable if node_executable is not None else os.environ.get('WSM_NODE_EXECUTABLE')
+    if entry.is_file() and node:
+        with entry.open('rb') as stream: prefix = stream.read(160)
+        node = Path(node)
+        if (node.is_absolute() and node.is_file() and node.suffix.lower() not in ('.cmd','.bat')
+                and (os_name != 'win32' or node.suffix.lower() == '.exe')
+                and prefix.startswith(b'#!') and b'node' in prefix.split(b'\n',1)[0].lower()):
+            return [str(node), str(entry)], entry
+    raise ValueError('ESBUILD_EXECUTABLE_MISSING')
+
+
+def run_overlay_process(observer, category, command, entry, **kwargs):
+    executable = Path(command[0]).is_absolute() and Path(command[0]).is_file()
+    entry_exists = Path(entry).is_file()
+    if not Path(command[0]).is_absolute() or Path(command[0]).suffix.lower() in ('.cmd', '.bat'):
+        observer.record_process(category, executable, entry_exists, None, None, None)
+        raise ValueError('ESBUILD_EXECUTABLE_MISSING')
+    # Never expose raw process output or arguments to evidence or exceptions.
+    kwargs.setdefault('timeout', 120)
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        try:
+            result = subprocess.run(command, shell=False, check=False, stdout=stdout, stderr=stderr, **kwargs)
+            stdout.seek(0); stderr.seek(0)
+            out = stdout.read(4097).decode('utf-8',errors='replace')
+            err = stderr.read(4097).decode('utf-8',errors='replace')
+            observer.record_process(category, executable, entry_exists, result.returncode, out, err)
+            if result.returncode:
+                raise subprocess.CalledProcessError(result.returncode, '<redacted>')
+            return subprocess.CompletedProcess('<redacted>',result.returncode,out if len(out)<=4096 else '', '')
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            observer.record_process(category, executable, entry_exists, None, None, None)
+            raise
+
+
+def overlay(copy: Path, node_modules: Path, observer=None):
     import prepare_personal_build as prep
+    observer = observer if observer is not None else OverlayObserver()
+    observer.set_stage('O00_START')
     copy, node_modules = copy.resolve(strict=True), node_modules.resolve(strict=True)
     if copy == PROTECTED or PROTECTED in copy.parents or copy in PROTECTED.parents:
-        raise ValueError('source is not an isolated copy')
-    if any(p.is_symlink() for p in copy.rglob('*')): raise ValueError('symlinks not allowed')
+        raise ValueError('SOURCE_ISOLATION_FAILURE')
+    if any(p.is_symlink() for p in copy.rglob('*')): raise ValueError('SYMLINK_FORBIDDEN')
+    observer.set_stage('O01_SOURCE_CANONICAL')
     before = prep.manifest(copy)
-    if len(before) != 567 or prep.aggregate(before) != EXPECTED: raise ValueError('noncanonical copy')
-    versions = tuple(json.loads((node_modules/p/'package.json').read_text(encoding='utf-8'))['version']
+    if len(before) != 567 or prep.aggregate(before) != EXPECTED: raise ValueError('NONCANONICAL_COPY')
+    observer.set_stage('O02_DEPENDENCIES_VALIDATED')
+    versions = tuple(json.loads((node_modules/p/'package.json').read_text(encoding='utf-8-sig'))['version']
                      for p in ('@tauri-apps/plugin-http', '@tauri-apps/api', 'esbuild'))
-    if versions != ('2.10.0','2.13.0','0.25.12'): raise ValueError('unexpected dependency versions')
-    esbuild = node_modules/'esbuild/bin/esbuild'
-    version = subprocess.run(['node',str(esbuild),'--version'],capture_output=True,text=True,check=True).stdout.strip()
-    if version != '0.25.12': raise ValueError('unexpected bundler version')
+    if versions != ('2.10.0','2.13.0','0.25.12'): raise ValueError('UNEXPECTED_DEPENDENCY_VERSIONS')
+    observer.set_stage('O03_ESBUILD_VALIDATED')
+    esbuild_command, esbuild_entry = choose_esbuild(node_modules)
+    version = run_overlay_process(observer,'ESBUILD_VERSION',esbuild_command+['--version'],esbuild_entry).stdout.strip()
+    if version != '0.25.12': raise ValueError('ESBUILD_VERSION_MISMATCH')
+    observer.set_stage('O04_CARGO_PATCHED')
     cargo_path = copy/'src-tauri/Cargo.toml'
-    cargo = replace_once(cargo_path.read_text(encoding='utf-8'), 'tauri-plugin-http = "2"',
-      'tauri-plugin-http = { version = "=2.10.0", default-features = false, features = ["rustls-tls-native-roots", "http2", "charset", "system-proxy"] }')
+    cargo = replace_once(cargo_path.read_text(encoding='utf-8-sig'), 'tauri-plugin-http = "2"',
+      'tauri-plugin-http = { version = "=2.10.0", default-features = false, features = ["rustls-tls-native-roots", "http2", "charset", "system-proxy"] }', 'CARGO_ANCHOR_MISSING')
     # Tauri CLI normalizes its managed feature lists before invoking Cargo.
     # Normalize the isolated manifest before hashing it, rather than allowing
     # the build tool to mutate an already-audited input later.
-    cargo = replace_once(cargo, 'tauri-build = { version = "2" }', 'tauri-build = { version = "2", features = [] }')
-    cargo = replace_once(cargo, 'tauri = { version = "2" }', 'tauri = { version = "2", features = [] }')
+    cargo = replace_once(cargo, 'tauri-build = { version = "2" }', 'tauri-build = { version = "2", features = [] }', 'CARGO_ANCHOR_MISSING')
+    cargo = replace_once(cargo, 'tauri = { version = "2" }', 'tauri = { version = "2", features = [] }', 'CARGO_ANCHOR_MISSING')
+    observer.set_stage('O05_HTML_PATCHED')
     path = copy/'wsm-app/dist/connect.html'
     original = path.read_text(encoding='utf-8')
     html = replace_once(original, '  <script>\n    (function () {',
@@ -65,6 +121,7 @@ def overlay(copy: Path, node_modules: Path):
       var secureAttempt = null;
       var publicCache = null;
       var directRequested = false, failedMatrix = null;
+      var nativeGate = window.WsmRustNative.createGate(window.WsmRustInvoke, crypto);
       var directButton = document.getElementById('wsm-direct-handshake');
       var directExplanation = document.getElementById('wsm-direct-explanation');
       window.WsmRustNative.wireDirect(directButton, function(){ return !requestInFlight && !!failedMatrix && typeof window.WsmRustInvoke === 'function'; }, function(){ directRequested=true; try { form.requestSubmit(); } finally { directRequested=false; } });
@@ -79,7 +136,7 @@ def overlay(copy: Path, node_modules: Path):
         var messages = {ACCESS_KEY_INVALID_REVOKED_OR_EXPIRED:'سرور کلید دسترسی را نامعتبر، باطل یا منقضی تشخیص داد.',ACCESS_KEY_OWNER_NOT_ALLOWED:'مالک کلید برای استفاده از برنامه مجاز یا فعال نیست.',IP_TEMPORARILY_BLOCKED:'سرور این اتصال را موقتاً محدود کرده است.',SERVER_CRYPTO_UNAVAILABLE:'سرویس رمزنگاری لازم در سرور در دسترس نیست.',SERVER_WOOCOMMERCE_UNAVAILABLE:'WooCommerce یا سرویس لازم فروشگاه در سرور آماده نیست.',SERVER_SECURITY_OR_WAF_RESPONSE:'پاسخ امنیتی غیر JSON دریافت شد؛ بررسی امنیت سرور لازم است.',TRANSPORT_OUTCOME_UNKNOWN_NO_RESPONSE:'تلاش برای ارسال انجام شد اما پاسخی در دسترس برنامه قرار نگرفت.',MALFORMED_SUCCESS_SCHEMA:'سرور پاسخ موفق داد، اما ساختار پاسخ با قرارداد برنامه سازگار نبود.',HANDSHAKE_BOOTSTRAP_SUCCESS:'اتصال امن برقرار شد؛ ورود کارمند را ادامه دهید.'};
         secureAttempt.safe_message = secureAttempt.diagnostic_category === 'PREFLIGHT_FAILURE' ? 'هیچ مسیر عمومی موفق نبود؛ handshake انجام نشد. جزئیات هر مسیر را بررسی کنید.' : messages[secureAttempt.diagnostic_category] || 'گزارش امن را برای بررسی نگه دارید.';
         function routeLine(label, route) { return label + ': ' + (!route ? 'NOT_ATTEMPTED' : ('در دسترس: ' + (route.available ? 'بله' : 'خیر') + ' / ' + route.error_category + ' / ' + route.preflight_stage + ' / ' + route.elapsed_ms + ' ms / HTTP ' + (route.http_status || '—') + (route.source === 'cache' ? ' / نتیجه ثبت‌شده قبلی' : ''))); }
-        var choiceMessages = {BOTH_FAILED:'هیچ‌یک از دو مسیر عمومی موفق نشد؛ handshake اجرا نشد.', NO_TRANSPORT_AVAILABLE:'هیچ مسیر اتصال عمومی در دسترس نبود؛ handshake اجرا نشد.', PREFLIGHT_INTERNAL_ERROR:'بررسی داخلی یک یا هر دو مسیر کامل نشد؛ گزارش امن را بررسی کنید.', WEBVIEW_FAILED_NATIVE_SELECTED:'WebView ناموفق بود؛ Native انتخاب شد.', NATIVE_FAILED_WEBVIEW_SELECTED:'Native ناموفق بود؛ WebView انتخاب شد.', BOTH_SUCCEEDED_NATIVE_PREFERRED:'هر دو مسیر عمومی موفق بودند؛ Native انتخاب شد.', NATIVE_SELECTED:'مسیر Native انتخاب شد.', WEBVIEW_SELECTED:'مسیر WebView انتخاب شد.', RUST_NATIVE_SELECTED:'مسیر محدود Rust انتخاب شد.'};
+        var choiceMessages = {BOTH_FAILED:'هیچ‌یک از دو مسیر عمومی موفق نشد؛ handshake اجرا نشد.', NO_TRANSPORT_AVAILABLE:'هیچ مسیر اتصال عمومی در دسترس نبود؛ handshake اجرا نشد.', PREFLIGHT_INTERNAL_ERROR:'بررسی داخلی یک یا هر دو مسیر کامل نشد؛ گزارش امن را بررسی کنید.', WEBVIEW_FAILED_NATIVE_SELECTED:'WebView ناموفق بود؛ Native انتخاب شد.', NATIVE_FAILED_WEBVIEW_SELECTED:'Native ناموفق بود؛ WebView انتخاب شد.', BOTH_SUCCEEDED_NATIVE_PREFERRED:'هر دو مسیر عمومی موفق بودند؛ Native انتخاب شد.', NATIVE_SELECTED:'مسیر Native انتخاب شد.', WEBVIEW_SELECTED:'مسیر WebView انتخاب شد.', RUST_NATIVE_SELECTED:'مسیر محدود Rust انتخاب شد.', RUST_NATIVE_DIAGNOSTIC_FAILED:'تشخیص Native موفق نبود؛ handshake اجرا نشد.'};
         var rd = secureAttempt.preflight_rust_native, re = rd && rd.safe_error;
         var rustLine = rd ? '\\nRust Native Diagnostic: accepted=' + rd.invocation_accepted + ' / response=' + rd.response_received + ' / ' + rd.elapsed_ms + ' ms / HTTP ' + (rd.http_status || '—') + ' / stage=' + (re.safe_error_stage || '—') + ' / kind=' + (re.safe_error_kind || '—') + ' / flags=' + [re.is_builder,re.is_request,re.is_connect,re.is_timeout,re.is_body,re.is_decode,re.is_redirect].join(',') + ' / schema=' + rd.schema_category + '\\n' : '';
         var routeDetails = rustLine + routeLine('WebView API',secureAttempt.preflight_webview) + '\\n' + routeLine('Native API',secureAttempt.preflight_native) + '\\nنتیجه انتخاب: ' + secureAttempt.preflight_selection_reason + '\\n' + (choiceMessages[secureAttempt.preflight_selection_reason] || '') + '\\n';
@@ -215,8 +272,8 @@ def overlay(copy: Path, node_modules: Path):
         try { native = await window.WsmTransportMatrix.measurePublic(site, 'native', window.WsmConnection.detectRuntime(window) ? window.WsmNativeFetch : undefined, Date.now, {plugin_available:typeof window.WsmNativeFetch === 'function',tauri_runtime_available:runtimeAvailable}); }
         catch (_) { internalError = true; native = {transport:'native',available:nativeAvailable,success:false,category:'NATIVE_UNKNOWN_FAILURE',error_category:'NATIVE_UNKNOWN_FAILURE',elapsed_ms:0,attempted:'unknown',invocation_started:'unknown',invocation_returned:'unknown',network_dispatch_confirmed:nativeAvailable?'unknown':false}; }
         addSafeRecord(native);
-        var rust = await window.WsmRustNative.tryFallback(native, runtimeAvailable ? window.WsmRustInvoke : null);
-        var selected = rust && rust.schema_category === 'PUBLIC_API_VALID' && rust.response_received && rust.http_status >= 200 && rust.http_status < 300 ? 'rust_native' : window.WsmTransportMatrix.selectTransport(web, native);
+        var rust = null;
+        var selected = window.WsmTransportMatrix.selectTransport(web, native);
         displayMatrix(web, native, selected, 'انجام نشده');
         var order = []; if (web.attempted === true) order.push('webview'); if (native.attempted === true) order.push('native');
         var result = {web:web, native:native, rust:rust, selected:selected, source:'live', internal_error:internalError, attempt_order:order, total_ms:Math.max(0,Date.now()-start)};
@@ -231,18 +288,24 @@ def overlay(copy: Path, node_modules: Path):
         if (method === 'GET') return window.WsmConnection.publicStoreTest(url, deps);
         secureAttempt.public_preflight = 'IN_PROGRESS'; secureAdvance('H02_PREFLIGHT_STARTED',{});
         var directMode = directRequested && !!failedMatrix;
-        var matrixPromise = directMode ? Promise.resolve(failedMatrix) : runTransportMatrix(url.replace(/handshake$/, ''));
-        return matrixPromise.then(async function (matrix) {
+        var attemptId = nativeGate.begin();
+        if (!attemptId) { secureFail('PREFLIGHT_FAILURE'); return Promise.reject(new Error('NATIVE_DIAGNOSTIC_REQUIRED')); }
+        return nativeGate.diagnose(attemptId).then(async function (nativeResult) {
+          var matrix = directMode ? failedMatrix : await runTransportMatrix(url.replace(/handshake$/, ''));
+          matrix.rust = nativeResult.diagnostic;
+          matrix.selected = nativeResult.passed ? 'rust_native' : null;
+          matrix.attempt_order = ['rust_native'].concat(matrix.attempt_order);
+          displayMatrix(matrix.web, matrix.native, matrix.selected, 'انجام نشده');
           secureAttempt.preflight_cache_used = matrix.source === 'cache';
           secureAttempt.preflight_attempt_order = matrix.attempt_order; secureAttempt.preflight_attempt_count = matrix.attempt_order.length; secureAttempt.preflight_attempt_count_complete = matrix.source === 'cache' || (matrix.web.attempted !== 'unknown' && matrix.native.attempted !== 'unknown');
-          secureAttempt.preflight_total_elapsed_ms = matrix.total_ms; secureAttempt.preflight_selection_reason = matrix.selected === 'rust_native' ? 'RUST_NATIVE_SELECTED' : matrix.internal_error && !matrix.selected ? 'PREFLIGHT_INTERNAL_ERROR' : window.WsmTransportMatrix.selectionReason(matrix.web,matrix.native);
+          secureAttempt.preflight_total_elapsed_ms = matrix.total_ms; secureAttempt.preflight_selection_reason = matrix.selected === 'rust_native' ? 'RUST_NATIVE_SELECTED' : 'RUST_NATIVE_DIAGNOSTIC_FAILED';
           secureAttempt.preflight_webview = safeRoute(matrix.web,matrix.source); secureAttempt.preflight_native = safeRoute(matrix.native,matrix.source);
           secureAttempt.preflight_rust_native = matrix.rust ? window.WsmRustNative.safeMetadata(matrix.rust) : null;
           if (matrix.source === 'cache') secureAttempt.preflight_cache_age_ms = matrix.cache_age_ms;
           secureAttempt.selected_transport = matrix.selected || 'none';
           secureAttempt.public_preflight = matrix.selected ? 'PASS' : 'FAIL'; secureAdvance('H03_PREFLIGHT_COMPLETED',{});
-          if (!matrix.selected && !directMode) { failedMatrix=matrix; directButton.hidden=false; directExplanation.hidden=false; secureFail('PREFLIGHT_FAILURE'); addSafeRecord({transport:'none', stage:'selection', success:false, elapsed_ms:0, category:'BOTH_TRANSPORTS_FAILED', keyInfo:keyInfo}); throw new Error('اتصال ممکن نیست. کد: BOTH_TRANSPORTS_FAILED'); }
-          var chosenTransport = directMode ? 'rust_native' : matrix.selected;
+          if (!matrix.selected) { failedMatrix=matrix; directButton.hidden=false; directExplanation.hidden=false; secureFail('PREFLIGHT_FAILURE'); addSafeRecord({transport:'none', stage:'selection', success:false, elapsed_ms:0, category:'BOTH_TRANSPORTS_FAILED', keyInfo:keyInfo}); throw new Error('اتصال ممکن نیست. کد: BOTH_TRANSPORTS_FAILED'); }
+          var chosenTransport = 'rust_native';
           if (chosenTransport === 'rust_native') { deps.transport='native'; deps.isTauri=true; } else { deps.transport=chosenTransport; }
           secureAttempt.selected_transport = chosenTransport;
           directButton.hidden=true; directExplanation.hidden=true; failedMatrix=null;
@@ -252,7 +315,7 @@ def overlay(copy: Path, node_modules: Path):
           var requestId = secureAttempt.request_id;
           var started = Date.now();
           try {
-            var result = chosenTransport === 'rust_native' ? await window.WsmRustNative.handshake(window.WsmRustInvoke,options.body,secureAdvance,function(d){secureAttempt.rust_handshake=d;}) : await window.WsmConnection.connectStore(url.replace(/handshake$/, ''), options.body, deps);
+            var result = await nativeGate.handshake(attemptId,options.body,secureAdvance,function(d){secureAttempt.rust_handshake=d;});
             var envelope = result.payload || {};
             var data = envelope && envelope.data && typeof envelope.data === 'object' ? envelope.data : envelope;
             var schema = window.WsmConnection.classifyHandshakeSchema(data);
@@ -303,52 +366,60 @@ def overlay(copy: Path, node_modules: Path):
     # Hash the actual inline script exactly as Chromium does.
     pattern = re.compile(r'<script>\s*(\(function \(\) \{.*?\}\)\(\);\s*)</script>', re.S)
     old_match, new_match = pattern.search(original), pattern.search(html)
-    if not old_match or not new_match: raise ValueError('connection script missing')
+    if not old_match or not new_match: raise ValueError('CONNECTION_SCRIPT_MISSING')
     def digest(document, match):
         value = document[match.start()+len('<script>'):match.end()-len('</script>')]
         return "'sha256-"+base64.b64encode(hashlib.sha256(value.encode()).digest()).decode()+"'"
     old_hash, new_hash = digest(original,old_match), digest(html,new_match)
+    observer.set_stage('O06_CONFIG_PATCHED')
     config_path = copy/'src-tauri/tauri.conf.json'
     config = json.loads(config_path.read_text(encoding='utf-8-sig'))
-    config['app']['security']['csp'] = replace_once(config['app']['security']['csp'],old_hash,old_hash+' '+new_hash)
-    if config['app']['security'].get('capabilities') != ['default']: raise ValueError('unexpected capabilities')
+    config['app']['security']['csp'] = replace_once(config['app']['security']['csp'],old_hash,old_hash+' '+new_hash, 'CSP_HASH_MISSING')
+    if config['app']['security'].get('capabilities') != ['default']: raise ValueError('CAPABILITY_BASELINE_MISMATCH')
     config['app']['security']['capabilities'].append('wsm-rust-native')
     plugins = config.setdefault('plugins',{})
-    if not isinstance(plugins,dict) or 'http' in plugins: raise ValueError('unexpected plugin config')
+    if not isinstance(plugins,dict) or 'http' in plugins: raise ValueError('CARGO_PLUGIN_CONFIG_MISMATCH')
     plugins['http'] = {'scopeRedirects':True}
+    observer.set_stage('O07_CAPABILITY_PATCHED')
     cap_path = copy/'src-tauri/capabilities/default.json'
     capability = json.loads(cap_path.read_text(encoding='utf-8-sig'))
     matches = [p for p in capability['permissions'] if isinstance(p,dict) and p.get('identifier') == 'http:default']
-    if matches != [{'identifier':'http:default','allow':[{'url':'https://rointansupplement.ir/wp-json/**'}]}]: raise ValueError('unexpected HTTP scope')
+    if matches != [{'identifier':'http:default','allow':[{'url':'https://rointansupplement.ir/wp-json/**'}]}]: raise ValueError('HTTP_SCOPE_MISMATCH')
     matches[0]['allow'] = SCOPE
+    observer.set_stage('O08_RUST_SOURCE_WRITTEN')
     rust_path = copy/'src-tauri/src/wsm_rust_native.rs'
-    rust_path.write_text((HERE/'rust_native_diagnostic.rs').read_text(encoding='utf-8'),encoding='utf-8')
+    rust_path.write_bytes((HERE/'rust_native_diagnostic.rs').read_bytes())
+    observer.set_stage('O09_COMMANDS_REGISTERED')
     lib_path = copy/'src-tauri/src/lib.rs'
     lib = lib_path.read_text(encoding='utf-8')
-    if 'invoke_handler(' in lib or 'mod wsm_rust_native;' in lib: raise ValueError('unexpected existing invoke handler')
-    lib = 'mod wsm_rust_native;\n' + replace_once(lib, '    let app = tauri::Builder::default()\n', '    let app = tauri::Builder::default()\n        .invoke_handler(tauri::generate_handler![wsm_rust_native::wsm_diagnostic_public_get, wsm_rust_native::wsm_diagnostic_handshake_post])\n')
-    lib_path.write_text(lib,encoding='utf-8')
+    if 'invoke_handler(' in lib or 'mod wsm_rust_native;' in lib: raise ValueError('LIB_REGISTRATION_ANCHOR_MISSING')
+    lib = 'mod wsm_rust_native;\n' + replace_once(lib, '    let app = tauri::Builder::default()\n', '    let app = tauri::Builder::default()\n        .invoke_handler(tauri::generate_handler![wsm_rust_native::wsm_diagnostic_public_get, wsm_rust_native::wsm_diagnostic_handshake_post])\n', 'LIB_REGISTRATION_ANCHOR_MISSING')
+    lib_path.write_text(lib,encoding='utf-8', newline='\n')
+    observer.set_stage('O10_PERMISSIONS_WRITTEN')
     custom = {'identifier':'wsm-rust-native','windows':['main'],'permissions':['allow-wsm-diagnostic-public-get','allow-wsm-diagnostic-handshake-post']}
-    (copy/'src-tauri/capabilities/wsm-rust-native.json').write_text(json.dumps(custom,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
+    (copy/'src-tauri/capabilities/wsm-rust-native.json').write_text(json.dumps(custom,ensure_ascii=False,indent=2)+'\n',encoding='utf-8', newline='\n')
     permissions = copy/'src-tauri/permissions/wsm-rust-native.toml'
     permissions.parent.mkdir(parents=True,exist_ok=True)
-    permissions.write_text('[[permission]]\nidentifier = "allow-wsm-diagnostic-public-get"\ncommands.allow = ["wsm_diagnostic_public_get"]\n\n[[permission]]\nidentifier = "allow-wsm-diagnostic-handshake-post"\ncommands.allow = ["wsm_diagnostic_handshake_post"]\n',encoding='utf-8')
+    permissions.write_text('[[permission]]\nidentifier = "allow-wsm-diagnostic-public-get"\ncommands.allow = ["wsm_diagnostic_public_get"]\n\n[[permission]]\nidentifier = "allow-wsm-diagnostic-handshake-post"\ncommands.allow = ["wsm_diagnostic_handshake_post"]\n',encoding='utf-8', newline='\n')
+    observer.set_stage('O11_BUNDLE_CREATED')
     with tempfile.TemporaryDirectory(prefix='wsm-connection-build-') as folder:
         entry, output = Path(folder)/'entry.js', Path(folder)/'bundle.js'
-        entry.write_text("import { fetch as nativeFetch } from '@tauri-apps/plugin-http';\nimport engine from ENGINE;\nimport matrix from MATRIX;\nimport bridge from BRIDGE;\nimport { invoke } from '@tauri-apps/api/core';\nwindow.WsmConnection=engine;window.WsmTransportMatrix=matrix;window.WsmNativeFetch=nativeFetch;window.WsmRustNative=bridge;window.WsmRustInvoke=invoke;\n".replace('ENGINE',json.dumps(str(HERE/'personal_connection_engine.js'))).replace('MATRIX',json.dumps(str(HERE/'personal_transport_matrix.js'))).replace('BRIDGE',json.dumps(str(HERE/'rust_native_bridge.js'))),encoding='utf-8')
-        subprocess.run(['node',str(esbuild),str(entry),'--bundle','--format=iife','--platform=browser','--outfile='+str(output)],
-                       check=True,capture_output=True,env=dict(os.environ,NODE_PATH=str(node_modules)))
+        entry.write_text("import { fetch as nativeFetch } from '@tauri-apps/plugin-http';\nimport engine from ENGINE;\nimport matrix from MATRIX;\nimport bridge from BRIDGE;\nimport { invoke } from '@tauri-apps/api/core';\nwindow.WsmConnection=engine;window.WsmTransportMatrix=matrix;window.WsmNativeFetch=nativeFetch;window.WsmRustNative=bridge;window.WsmRustInvoke=invoke;\n".replace('ENGINE',json.dumps(str(HERE/'personal_connection_engine.js'))).replace('MATRIX',json.dumps(str(HERE/'personal_transport_matrix.js'))).replace('BRIDGE',json.dumps(str(HERE/'rust_native_bridge.js'))),encoding='utf-8', newline='\n')
+        run_overlay_process(observer,'ESBUILD_BUNDLE',esbuild_command+[str(entry),'--bundle','--format=iife','--platform=browser','--outfile='+str(output)], esbuild_entry, env=dict(os.environ,NODE_PATH=str(node_modules)))
         bundle = output.read_bytes()
     (path.parent/'personal-connection-bundle.js').write_bytes(bundle)
-    path.write_text(html,encoding='utf-8')
-    cargo_path.write_text(cargo,encoding='utf-8')
-    config_path.write_text(json.dumps(config,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
-    cap_path.write_text(json.dumps(capability,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
+    path.write_text(html,encoding='utf-8', newline='\n')
+    cargo_path.write_text(cargo,encoding='utf-8', newline='\n')
+    config_path.write_text(json.dumps(config,ensure_ascii=False,indent=2)+'\n',encoding='utf-8', newline='\n')
+    cap_path.write_text(json.dumps(capability,ensure_ascii=False,indent=2)+'\n',encoding='utf-8', newline='\n')
+    observer.set_stage('O12_ASSET_AUDIT_PASS')
     with tempfile.TemporaryDirectory(prefix='wsm-asset-audit-') as folder:
         output = Path(folder)/'assets.json'
-        subprocess.run([sys.executable,str(HERE/'prepare_packaged_assets.py'),'--dist',str(copy/'wsm-app/dist'),'--output',str(output)],check=True,capture_output=True)
-        if not json.loads(output.read_text(encoding='utf-8')).get('passed'): raise ValueError('asset preparation failed')
+        run_overlay_process(observer,'ASSET_AUDIT',[sys.executable,str(HERE/'prepare_packaged_assets.py'),'--dist',str(copy/'wsm-app/dist'),'--output',str(output)], Path(sys.executable))
+        if not json.loads(output.read_text(encoding='utf-8')).get('passed'): raise ValueError('ASSET_PREPARATION_FAILURE')
+    observer.set_stage('O13_OVERLAY_VERIFY_PASS')
     audited = verify_experimental_overlay(copy)
+    observer.set_stage('O14_COMPLETE')
     return {'status':'CONNECTION_OVERLAY_PREPARED','plugin_http_js':versions[0], 'tauri_api_js':versions[1],
             'esbuild_js':versions[2], 'source_copy_hash_before':prep.aggregate(before), 'audited_hashes':audited}
 
@@ -361,77 +432,98 @@ def verify_experimental_overlay(copy: Path, expected_hashes=None):
     # A link that escapes the isolated tree is never an acceptable input.
     for name in (*AUDITED_FILES, 'src-tauri/tauri.conf.json', 'package.json', 'wsm-app/dist'):
         candidate = (copy/name).resolve(strict=True)
-        if not candidate.is_relative_to(copy): raise ValueError('overlay input outside build copy: '+name)
+        if not candidate.is_relative_to(copy): raise ValueError('OVERLAY_INPUT_OUTSIDE_COPY')
     # Only the packaged frontend is relevant; dependencies and compiler outputs
     # commonly contain test material but are not shipped as frontend assets.
-    if prep.check_no_qa_tooling(copy/'wsm-app/dist'): raise ValueError('test tooling in packaged assets')
+    if prep.check_no_qa_tooling(copy/'wsm-app/dist'): raise ValueError('ASSET_HYGIENE_FAILURE')
     hashes = {name:hashlib.sha256((copy/name).read_bytes()).hexdigest() for name in AUDITED_FILES}
-    if expected_hashes is not None and hashes != expected_hashes: raise ValueError('audited files changed')
+    if expected_hashes is not None and hashes != expected_hashes: raise ValueError('AUDITED_HASH_MISMATCH')
     config = json.loads((copy/'src-tauri/tauri.conf.json').read_text(encoding='utf-8-sig'))
     csp = config['app']['security']['csp']
-    if not isinstance(csp,str) or 'unsafe-eval' in csp or '9222' in csp: raise ValueError('unsafe CSP')
+    if not isinstance(csp,str) or 'unsafe-eval' in csp or '9222' in csp: raise ValueError('UNSAFE_CSP')
     html = (copy/'wsm-app/dist/connect.html').read_text(encoding='utf-8')
-    if '<script src="./personal-connection-bundle.js"></script>' not in html or 'requestInFlight' not in html: raise ValueError('connection page incomplete')
+    if '<script src="./personal-connection-bundle.js"></script>' not in html or 'requestInFlight' not in html: raise ValueError('CONNECTION_PAGE_INCOMPLETE')
     match = re.search(r'<script>\s*(\(function \(\) \{.*?\}\)\(\);\s*)</script>',html,re.S)
-    if not match: raise ValueError('connection script missing')
+    if not match: raise ValueError('CONNECTION_SCRIPT_MISSING')
     code = html[match.start()+len('<script>'):match.end()-len('</script>')]
     digest = "'sha256-"+base64.b64encode(hashlib.sha256(code.encode()).digest()).decode()+"'"
-    if digest not in csp: raise ValueError('CSP hash missing')
+    if digest not in csp: raise ValueError('CSP_HASH_MISSING')
     original = json.loads((PROTECTED/'src-tauri/tauri.conf.json').read_text(encoding='utf-8'))['app']['security']['csp']
     old_html = (PROTECTED/'wsm-app/dist/connect.html').read_text(encoding='utf-8')
     old_match = re.search(r'<script>\s*(\(function \(\) \{.*?\}\)\(\);\s*)</script>',old_html,re.S)
-    if not old_match: raise ValueError('canonical connection script missing')
+    if not old_match: raise ValueError('CONNECTION_SCRIPT_MISSING')
     old_code = old_html[old_match.start()+len('<script>'):old_match.end()-len('</script>')]
     old_digest = "'sha256-"+base64.b64encode(hashlib.sha256(old_code.encode()).digest()).decode()+"'"
-    if csp != replace_once(original,old_digest,old_digest+' '+digest): raise ValueError('CSP changed unexpectedly')
-    if config.get('plugins',{}).get('http') != {'scopeRedirects':True}: raise ValueError('redirect scope disabled')
-    if json.loads((copy/'src-tauri/capabilities/wsm-rust-native.json').read_text()) != {'identifier':'wsm-rust-native','windows':['main'],'permissions':['allow-wsm-diagnostic-public-get','allow-wsm-diagnostic-handshake-post']}: raise ValueError('native capability mismatch')
+    if csp != replace_once(original,old_digest,old_digest+' '+digest, 'CSP_HASH_MISSING'): raise ValueError('CSP_CHANGED_UNEXPECTEDLY')
+    if config.get('plugins',{}).get('http') != {'scopeRedirects':True}: raise ValueError('REDIRECT_SCOPE_DISABLED')
+    if json.loads((copy/'src-tauri/capabilities/wsm-rust-native.json').read_text()) != {'identifier':'wsm-rust-native','windows':['main'],'permissions':['allow-wsm-diagnostic-public-get','allow-wsm-diagnostic-handshake-post']}: raise ValueError('NATIVE_CAPABILITY_MISMATCH')
     cap = json.loads((copy/'src-tauri/capabilities/default.json').read_text(encoding='utf-8-sig'))
     baseline = json.loads((PROTECTED/'src-tauri/capabilities/default.json').read_text(encoding='utf-8'))
     for p in baseline['permissions']:
         if isinstance(p,dict) and p.get('identifier') == 'http:default': p['allow'] = SCOPE
-    if cap != baseline or config['app']['security'].get('capabilities') != ['default','wsm-rust-native']: raise ValueError('capability mismatch')
+    if cap != baseline or config['app']['security'].get('capabilities') != ['default','wsm-rust-native']: raise ValueError('CAPABILITY_BASELINE_MISMATCH')
     cargo = tomllib.loads((copy/'src-tauri/Cargo.toml').read_text(encoding='utf-8'))
-    if cargo['dependencies']['tauri-plugin-http'] != {'version':'=2.10.0','default-features':False,'features':['rustls-tls-native-roots','http2','charset','system-proxy']}: raise ValueError('unexpected plugin')
+    if cargo['dependencies']['tauri-plugin-http'] != {'version':'=2.10.0','default-features':False,'features':['rustls-tls-native-roots','http2','charset','system-proxy']}: raise ValueError('CARGO_PLUGIN_CONFIG_MISMATCH')
+    if 'reqwest' in cargo['dependencies']: raise ValueError('CARGO_PLUGIN_CONFIG_MISMATCH')
     lib = (copy/'src-tauri/src/lib.rs').read_text(encoding='utf-8')
-    if '.plugin(tauri_plugin_http::init())' not in lib: raise ValueError('plugin not registered')
+    if '.plugin(tauri_plugin_http::init())' not in lib: raise ValueError('PLUGIN_REGISTRATION_MISSING')
     expected_lib = 'mod wsm_rust_native;\n' + replace_once((PROTECTED/'src-tauri/src/lib.rs').read_text(encoding='utf-8'), '    let app = tauri::Builder::default()\n', '    let app = tauri::Builder::default()\n        .invoke_handler(tauri::generate_handler![wsm_rust_native::wsm_diagnostic_public_get, wsm_rust_native::wsm_diagnostic_handshake_post])\n')
-    if lib != expected_lib: raise ValueError('native command registration mismatch')
-    if (copy/'src-tauri/src/wsm_rust_native.rs').read_bytes() != (HERE/'rust_native_diagnostic.rs').read_bytes(): raise ValueError('native source mismatch')
+    if lib != expected_lib: raise ValueError('LIB_REGISTRATION_ANCHOR_MISSING')
+    if (copy/'src-tauri/src/wsm_rust_native.rs').read_bytes() != (HERE/'rust_native_diagnostic.rs').read_bytes(): raise ValueError('NATIVE_SOURCE_MISMATCH')
     permissions = tomllib.loads((copy/'src-tauri/permissions/wsm-rust-native.toml').read_text(encoding='utf-8'))
-    if permissions != {'permission':[{'identifier':'allow-wsm-diagnostic-public-get','commands':{'allow':['wsm_diagnostic_public_get']}},{'identifier':'allow-wsm-diagnostic-handshake-post','commands':{'allow':['wsm_diagnostic_handshake_post']}}]}: raise ValueError('native command permissions mismatch')
+    if permissions != {'permission':[{'identifier':'allow-wsm-diagnostic-public-get','commands':{'allow':['wsm_diagnostic_public_get']}},{'identifier':'allow-wsm-diagnostic-handshake-post','commands':{'allow':['wsm_diagnostic_handshake_post']}}]}: raise ValueError('NATIVE_PERMISSION_MISMATCH')
     bundle = (copy/'wsm-app/dist/personal-connection-bundle.js').read_text(encoding='utf-8')
-    if 'plugin:http|fetch' not in bundle or 'WsmConnection' not in bundle: raise ValueError('native package missing')
+    if 'plugin:http|fetch' not in bundle or 'WsmConnection' not in bundle: raise ValueError('NATIVE_BUNDLE_MARKER_MISSING')
     return hashes
 
 def verify_resolved_http_features(payload):
     """Fail closed on plugin Cargo feature unification, using resolved metadata.
 
-    This checks the plugin node only. It is not proof of binary behavior or
-    of the feature set of every transitive dependency.
+    Inspect the reqwest instance directly linked by the pinned HTTP plugin.
+    Its version is reported, not pinned; runtime verification remains required.
     """
     if not isinstance(payload, dict):
-        raise ValueError('invalid cargo metadata')
+        raise ValueError('CARGO_METADATA_INVALID')
     packages = payload.get('packages')
     resolve = payload.get('resolve')
     if not isinstance(packages, list) or not isinstance(resolve, dict) or not isinstance(resolve.get('nodes'), list):
-        raise ValueError('unresolved cargo metadata')
+        raise ValueError('CARGO_METADATA_UNRESOLVED')
     matches = [p for p in packages if isinstance(p, dict) and p.get('name') == 'tauri-plugin-http']
     if len(matches) != 1 or matches[0].get('version') != '2.10.0':
-        raise ValueError('unexpected resolved HTTP plugin version')
+        raise ValueError('HTTP_PLUGIN_VERSION_MISMATCH')
     package_id = matches[0].get('id')
     nodes = [n for n in resolve['nodes'] if isinstance(n, dict) and n.get('id') == package_id]
     if not isinstance(package_id, str) or len(nodes) != 1 or not isinstance(nodes[0].get('features'), list):
-        raise ValueError('HTTP plugin features missing')
+        raise ValueError('HTTP_PLUGIN_FEATURES_MISSING')
     features = nodes[0]['features']
     if any(not isinstance(x, str) for x in features) or len(features) != len(set(features)):
-        raise ValueError('invalid HTTP plugin features')
+        raise ValueError('HTTP_PLUGIN_FEATURES_INVALID')
     enabled = set(features)
     required = {'rustls-tls-native-roots', 'http2', 'charset', 'system-proxy'}
     forbidden = {'cookies', 'default', 'dangerous-settings', 'unsafe-headers', 'trust-dns', 'rustls-tls', 'rustls-tls-webpki-roots'}
     if enabled != required or enabled & forbidden or any(x.startswith('native-tls') for x in enabled):
-        raise ValueError('unsafe or missing HTTP plugin features')
-    return {'plugin_version': '2.10.0', 'features': sorted(enabled)}
+        raise ValueError('HTTP_PLUGIN_FEATURES_UNSAFE')
+    reqwest_packages = {p.get('id'):p for p in packages if isinstance(p,dict) and p.get('name') == 'reqwest' and isinstance(p.get('id'),str)}
+    plugin_deps = nodes[0].get('dependencies')
+    if not isinstance(plugin_deps,list) or any(not isinstance(dep,str) for dep in plugin_deps):
+        raise ValueError('REQWEST_RESOLUTION_MISMATCH')
+    plugin_reqwest = set(plugin_deps) & reqwest_packages.keys()
+    if len(plugin_reqwest)!=1:
+        raise ValueError('REQWEST_RESOLUTION_MISMATCH')
+    reqwest_id = next(iter(plugin_reqwest))
+    reqwest_version = reqwest_packages[reqwest_id].get('version')
+    if not isinstance(reqwest_version,str) or not re.fullmatch(r'\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?',reqwest_version):
+        raise ValueError('REQWEST_RESOLUTION_MISMATCH')
+    reqwest_nodes = [n for n in resolve['nodes'] if isinstance(n,dict) and n.get('id') == reqwest_id]
+    if len(reqwest_nodes)!=1 or not isinstance(reqwest_nodes[0].get('features'),list):
+        raise ValueError('REQWEST_RESOLUTION_MISMATCH')
+    reqwest_features = reqwest_nodes[0]['features']
+    if any(not isinstance(x,str) for x in reqwest_features) or len(reqwest_features)!=len(set(reqwest_features)):
+        raise ValueError('REQWEST_FEATURES_UNSAFE')
+    if 'rustls-tls-native-roots' not in reqwest_features or any(x in {'default','default-tls','rustls-tls-webpki-roots','rustls-tls'} or x.startswith('native-tls') for x in reqwest_features):
+        raise ValueError('REQWEST_FEATURES_UNSAFE')
+    return {'plugin_version': '2.10.0', 'features': sorted(enabled), 'reqwest_version':reqwest_version,
+            'reqwest_features':sorted(reqwest_features)}
 
 
 def audit_experimental_overlay(copy: Path, expected_hashes):
@@ -440,7 +532,7 @@ def audit_experimental_overlay(copy: Path, expected_hashes):
     Successful checks are static evidence; they do not prove a network connection.
     The existing verifier remains an additional required check.
     """
-    import traceback
+    from overlay_failure_evidence import _trace, _safe_type, _message
     import prepare_personal_build as prep
     root = Path(copy).resolve()
     checks = []
@@ -458,13 +550,16 @@ def audit_experimental_overlay(copy: Path, expected_hashes):
             # Input is a local build tree. Never serialize file content or command bodies.
             record['problem'] = 'STATIC_GATE_INTERNAL_ERROR'
             record['remediation'] = 'Inspect the exception and affected input.'
-            record['evidence'] = {'exception_type': type(exc).__name__,
-                                  'exception_repr': repr(exc), 'traceback': traceback.format_exc()}
+            audit_observer = OverlayObserver()
+            audit_observer.set_stage('O13_OVERLAY_VERIFY_PASS')
+            record['evidence'] = {'exception_type': _safe_type(exc),
+                                  'safe_exception_message': _message(exc, audit_observer),
+                                  'traceback_sanitized': _trace(exc)}
         checks.append(record)
     def path(name):
         candidate = (root / name).resolve(strict=True)
         if not candidate.is_relative_to(root):
-            raise ValueError('overlay input outside build copy: ' + name)
+            raise ValueError('OVERLAY_INPUT_OUTSIDE_COPY')
         return candidate
     def text(name): return path(name).read_text(encoding='utf-8-sig')
     def parse(name): return json.loads(text(name))
@@ -534,15 +629,15 @@ def audit_experimental_overlay(copy: Path, expected_hashes):
     check('single_sensitive_request',bundle_name,
           lambda: sensitive_section().count('sender(url, init)') == 1 and 'method: "POST"' in sensitive_section())
     check('page_transport_selection_before_sensitive',page_name,
-          lambda: "var matrixPromise = directMode ? Promise.resolve(failedMatrix) : runTransportMatrix(url.replace(/handshake$/, ''))" in text(page_name)
-          and "if (!matrix.selected && !directMode)" in text(page_name)
-          and "directRequested && !!failedMatrix" in text(page_name)
-          and "window.WsmRustNative.wireDirect(directButton" in text(page_name)
-          and text(page_name).count("await window.WsmConnection.connectStore(url.replace(/handshake$/, ''), options.body, deps)") == 1
-          and text(page_name).count("await window.WsmRustNative.handshake(window.WsmRustInvoke,options.body,secureAdvance") == 1
+          lambda: "window.WsmRustNative.createGate(window.WsmRustInvoke, crypto)" in text(page_name)
+          and "nativeGate.diagnose(attemptId)" in text(page_name)
+          and "matrix.selected = nativeResult.passed ? 'rust_native' : null" in text(page_name)
+          and "if (!matrix.selected)" in text(page_name)
+          and text(page_name).count("await nativeGate.handshake(attemptId,options.body,secureAdvance") == 1
+          and "window.WsmRustNative.handshake(" not in text(page_name)
+          and "window.WsmConnection.connectStore(url.replace(/handshake$/, ''), options.body" not in text(page_name)
           and "measurePublic(site, 'webview'" in text(page_name)
           and "measurePublic(site, 'native'" in text(page_name)
-          and "window.WsmRustNative.tryFallback(native" in text(page_name)
           and 'window.WsmTransportMatrix' in text(bundle_name))
     check('safe_report_allowlist',page_name,
           lambda: all(x in text(page_name) for x in ("app_version:'2.3.0.159'", 'origin:origin', 'transport:record.transport',
