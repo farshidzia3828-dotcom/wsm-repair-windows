@@ -19,8 +19,9 @@ EXPECTED = '7048ae25216273ba2b38305ab99ffbc166a7d6bd423f46abc5788d979151a654'
 API = 'https://rointansupplement.ir/wp-json/wsm/v1/'
 SCOPE = [{'url':API}, {'url':API+'**'}, {'url':API+'handshake'}]
 CHILD_CLOSE_CAPABILITY = {'identifier':'wsm-child-close','windows':['wsm-pos-window','wsm-attendance-window'],'permissions':['core:window:allow-close']}
+ZOOM_CAPABILITY = {'identifier':'wsm-native-zoom','windows':['main','wsm-pos-window','wsm-attendance-window'],'permissions':['core:webview:allow-set-webview-zoom']}
 AUDITED_FILES = ('wsm-app/dist/connect.html', 'wsm-app/dist/personal-connection-bundle.js',
-                 'src-tauri/Cargo.toml', 'src-tauri/capabilities/default.json', 'src-tauri/capabilities/wsm-rust-native.json', 'src-tauri/capabilities/wsm-child-close.json', 'src-tauri/permissions/wsm-rust-native.toml', 'src-tauri/src/wsm_rust_native.rs', 'src-tauri/src/lib.rs', 'wsm-app/dist/personal-ui-runtime-repair.js', 'wsm-app/dist/index.html')
+                 'src-tauri/Cargo.toml', 'src-tauri/capabilities/default.json', 'src-tauri/capabilities/wsm-rust-native.json', 'src-tauri/capabilities/wsm-child-close.json', 'src-tauri/capabilities/wsm-native-zoom.json', 'src-tauri/permissions/wsm-rust-native.toml', 'src-tauri/src/wsm_rust_native.rs', 'src-tauri/src/lib.rs', 'wsm-app/dist/personal-ui-runtime-repair.js', 'wsm-app/dist/personal-native-zoom.js', 'wsm-app/dist/index.html', 'wsm-app/dist/desktop.html')
 
 
 def replace_once(text, old, new, code='CONNECTION_SCRIPT_MISSING'):
@@ -113,7 +114,16 @@ def overlay(copy: Path, node_modules: Path, observer=None):
     head, anchor, tail = app_index.rpartition('</body>')
     if not anchor or 'personal-ui-runtime-repair.js' in app_index: raise ValueError('UI_REPAIR_ANCHOR_MISSING')
     app_index = head + ui_tag + anchor + tail
-    app_index_path.write_text(app_index,encoding='utf-8',newline='\n')
+    zoom_tag = '  <script src="./personal-native-zoom.js"></script>\n'
+    def inject_zoom(document):
+        head, end, tail = document.rpartition('</body>')
+        if not end or zoom_tag in document: raise ValueError('UI_ZOOM_ANCHOR_MISSING')
+        return head + zoom_tag + end + tail
+    app_index_path.write_text(inject_zoom(app_index),encoding='utf-8',newline='\n')
+    desktop_path = copy/'wsm-app/dist/desktop.html'
+    desktop = desktop_path.read_text(encoding='utf-8')
+    desktop_path.write_text(inject_zoom(desktop), encoding='utf-8', newline='\n')
+    (copy/'wsm-app/dist/personal-native-zoom.js').write_text((HERE/'personal_native_zoom.js').read_text(encoding='utf-8'), encoding='utf-8', newline='\n')
     path = copy/'wsm-app/dist/connect.html'
     original = path.read_text(encoding='utf-8')
     html = replace_once(original, '  <script>\n    (function () {',
@@ -385,9 +395,11 @@ def overlay(copy: Path, node_modules: Path, observer=None):
     observer.set_stage('O06_CONFIG_PATCHED')
     config_path = copy/'src-tauri/tauri.conf.json'
     config = json.loads(config_path.read_text(encoding='utf-8-sig'))
+    for window in config['app']['windows']:
+        window['zoomHotkeysEnabled'] = False
     config['app']['security']['csp'] = replace_once(config['app']['security']['csp'],old_hash,old_hash+' '+new_hash, 'CSP_HASH_MISSING')
     if config['app']['security'].get('capabilities') != ['default']: raise ValueError('CAPABILITY_BASELINE_MISMATCH')
-    config['app']['security']['capabilities'].extend(['wsm-rust-native','wsm-child-close'])
+    config['app']['security']['capabilities'].extend(['wsm-rust-native','wsm-child-close','wsm-native-zoom'])
     plugins = config.setdefault('plugins',{})
     if not isinstance(plugins,dict) or 'http' in plugins: raise ValueError('CARGO_PLUGIN_CONFIG_MISMATCH')
     plugins['http'] = {'scopeRedirects':True}
@@ -410,6 +422,7 @@ def overlay(copy: Path, node_modules: Path, observer=None):
     custom = {'identifier':'wsm-rust-native','windows':['main'],'permissions':['allow-wsm-diagnostic-public-get','allow-wsm-diagnostic-handshake-post']}
     (copy/'src-tauri/capabilities/wsm-rust-native.json').write_text(json.dumps(custom,ensure_ascii=False,indent=2)+'\n',encoding='utf-8', newline='\n')
     (copy/'src-tauri/capabilities/wsm-child-close.json').write_text(json.dumps(CHILD_CLOSE_CAPABILITY,ensure_ascii=False,indent=2)+'\n',encoding='utf-8', newline='\n')
+    (copy/'src-tauri/capabilities/wsm-native-zoom.json').write_text(json.dumps(ZOOM_CAPABILITY,ensure_ascii=False,indent=2)+'\n',encoding='utf-8', newline='\n')
     permissions = copy/'src-tauri/permissions/wsm-rust-native.toml'
     permissions.parent.mkdir(parents=True,exist_ok=True)
     permissions.write_text('[[permission]]\nidentifier = "allow-wsm-diagnostic-public-get"\ncommands.allow = ["wsm_diagnostic_public_get"]\n\n[[permission]]\nidentifier = "allow-wsm-diagnostic-handshake-post"\ncommands.allow = ["wsm_diagnostic_handshake_post"]\n',encoding='utf-8', newline='\n')
@@ -470,11 +483,13 @@ def verify_experimental_overlay(copy: Path, expected_hashes=None):
     if config.get('plugins',{}).get('http') != {'scopeRedirects':True}: raise ValueError('REDIRECT_SCOPE_DISABLED')
     if json.loads((copy/'src-tauri/capabilities/wsm-rust-native.json').read_text()) != {'identifier':'wsm-rust-native','windows':['main'],'permissions':['allow-wsm-diagnostic-public-get','allow-wsm-diagnostic-handshake-post']}: raise ValueError('NATIVE_CAPABILITY_MISMATCH')
     if json.loads((copy/'src-tauri/capabilities/wsm-child-close.json').read_text(encoding='utf-8')) != CHILD_CLOSE_CAPABILITY: raise ValueError('CAPABILITY_BASELINE_MISMATCH')
+    if json.loads((copy/'src-tauri/capabilities/wsm-native-zoom.json').read_text(encoding='utf-8')) != ZOOM_CAPABILITY: raise ValueError('CAPABILITY_BASELINE_MISMATCH')
+    if any(w.get('zoomHotkeysEnabled') is not False for w in config['app']['windows']): raise ValueError('ZOOM_HOTKEYS_ENABLED')
     cap = json.loads((copy/'src-tauri/capabilities/default.json').read_text(encoding='utf-8-sig'))
     baseline = json.loads((PROTECTED/'src-tauri/capabilities/default.json').read_text(encoding='utf-8'))
     for p in baseline['permissions']:
         if isinstance(p,dict) and p.get('identifier') == 'http:default': p['allow'] = SCOPE
-    if cap != baseline or config['app']['security'].get('capabilities') != ['default','wsm-rust-native','wsm-child-close']: raise ValueError('CAPABILITY_BASELINE_MISMATCH')
+    if cap != baseline or config['app']['security'].get('capabilities') != ['default','wsm-rust-native','wsm-child-close','wsm-native-zoom']: raise ValueError('CAPABILITY_BASELINE_MISMATCH')
     cargo = tomllib.loads((copy/'src-tauri/Cargo.toml').read_text(encoding='utf-8'))
     if cargo['dependencies']['tauri-plugin-http'] != {'version':'=2.10.0','default-features':False,'features':['rustls-tls-native-roots','http2','charset','system-proxy']}: raise ValueError('CARGO_PLUGIN_CONFIG_MISMATCH')
     if 'reqwest' in cargo['dependencies']: raise ValueError('CARGO_PLUGIN_CONFIG_MISMATCH')
@@ -683,6 +698,8 @@ def audit_experimental_overlay(copy: Path, expected_hashes):
           lambda: text('wsm-app/dist/index.html').count('<script src="./personal-ui-runtime-repair.js"></script>') == 1)
     check('child_window_close_permission','src-tauri/capabilities/wsm-child-close.json',
           lambda: parse('src-tauri/capabilities/wsm-child-close.json') == CHILD_CLOSE_CAPABILITY and 'core:window:allow-close' not in parse('src-tauri/capabilities/default.json')['permissions'])
+    check('zoom_minimal_scope','src-tauri/capabilities/wsm-native-zoom.json', lambda: parse('src-tauri/capabilities/wsm-native-zoom.json') == ZOOM_CAPABILITY)
+    check('zoom_wiring','wsm-app/dist/desktop.html', lambda: all(text(name).count('<script src="./personal-native-zoom.js"></script>') == 1 for name in ('wsm-app/dist/index.html','wsm-app/dist/desktop.html')))
     check('plugin_registration','src-tauri/src/lib.rs',plugin)
     check('capability_scope','src-tauri/capabilities/default.json',capability)
     check('production_csp','src-tauri/tauri.conf.json',config)

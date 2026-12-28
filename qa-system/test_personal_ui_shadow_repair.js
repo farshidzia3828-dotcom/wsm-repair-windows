@@ -12,9 +12,19 @@ async function main() {
     url: 'https://example.test/?desktop=1#/club?club=overview', runScripts: 'outside-only', pretendToBeVisual: true
   });
   const window = dom.window;
+  const readable=window.document.createElement('style');readable.id='wsm-desktop-readable-ui';
+  const originalReadable='#root h1{font-size:26px!important;line-height:1.35!important}\n#root button{font-size:15px!important;font-weight:600!important}\n#root .unchanged{color:red}';
+  readable.textContent=originalReadable;window.document.head.appendChild(readable);
   const host = window.document.querySelector('.wsm-club-host');
   const root = host.attachShadow({mode: 'open'});
-  root.innerHTML = '<div class="club-workspace">initial</div>';
+  const sourceBundle=fs.readFileSync(path.join(__dirname,'../source68/wp-store-manager/wsm-app/dist/assets/index-CGULLPG5.js'),'utf8');
+  const start='\n.club-sidebar,.club-mobile-nav{display:none!important}\n.club-workspace{display:grid!important;grid-template-columns:minmax(0,1fr)!important;min-height:100dvh!important';
+  const end='@media(max-width:760px){.club-view-host{padding:12px!important}.club-topbar{padding:10px 12px!important}}\n';
+  const startAt=sourceBundle.indexOf(start),endAt=sourceBundle.indexOf(end,startAt);
+  assert(startAt>=0 && endAt>startAt, 'canonical desktop sizing block must be identifiable');
+  const enlargement=sourceBundle.slice(startAt,endAt+end.length);
+  root.innerHTML = '<style>.before{color:red}'+enlargement+'.after{color:blue}</style><div class="club-workspace">initial</div>';
+
   // Emulate the existing calendar wrapper: installing the repair must preserve it.
   const previousAttach = window.Element.prototype.attachShadow;
   let priorCalls = 0;
@@ -28,6 +38,8 @@ async function main() {
   assert.strictEqual(window.Element.prototype.attachShadow, installedAttach, 'duplicate script execution must not stack wrappers');
   await tick();
   assert.equal(root.querySelectorAll('#wsm-personal-desktop-layout-v1').length, 1);
+  const originalStyle=root.querySelector('style:not(#wsm-personal-desktop-layout-v1)');
+  assert.equal(originalStyle.textContent,'.before{color:red}.after{color:blue}', 'only the desktop sizing block is removed');
   for (let iteration = 0; iteration < 3; iteration++) {
     root.innerHTML = '<div class="club-workspace">redraw</div>';
     await tick();
@@ -47,9 +59,17 @@ async function main() {
   window.location.hash = '#/security';
   await tick();
   assert(documentStyle.textContent.includes('#root main.pb-28'), 'security route receives sizing CSS');
+  assert(!readable.textContent.includes('font-size:26px') && readable.textContent.includes('.unchanged'), 'security removes desktop-only font sizing but retains unrelated rules');
   window.location.hash = '#/orders';
   await tick();
   assert.equal(documentStyle.textContent, '', 'document CSS removed when returning to store');
+  assert.equal(readable.textContent, originalReadable, 'store typography restored byte-for-byte');
+  window.location.hash = '#/club?club=lockers';
+  await tick();
+  assert(!readable.textContent.includes('font-size:26px'), 'lockers removes document desktop sizing');
+  window.location.hash = '#/orders';
+  await tick();
+  assert.equal(readable.textContent, originalReadable, 'store typography restored after lockers');
   const second = window.document.createElement('div');
   second.className = 'wsm-club-host';
   const secondRoot = second.attachShadow({mode:'open'});

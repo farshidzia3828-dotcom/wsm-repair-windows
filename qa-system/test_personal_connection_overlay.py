@@ -116,13 +116,20 @@ class OverlayTests(unittest.TestCase):
 
     def test_original_application_files_are_unchanged(self):
         dist = Path('wsm-app/dist')
-        for name in ('desktop.html','sw.js','diagnostics.js','variable-products.js','assets/index-CGULLPG5.js'):
+        for name in ('sw.js','diagnostics.js','variable-products.js','assets/index-CGULLPG5.js'):
             self.assertEqual((self.copy/dist/name).read_bytes(),(target.PROTECTED/dist/name).read_bytes(),name)
         original=(target.PROTECTED/dist/'index.html').read_text(encoding='utf-8')
         repaired=(self.copy/dist/'index.html').read_text(encoding='utf-8')
         tag='  <script src="./personal-ui-runtime-repair.js"></script>\n'
         self.assertEqual(repaired.count(tag),1)
-        self.assertEqual(repaired.replace(tag,''),original)
+        zoom='  <script src="./personal-native-zoom.js"></script>\n'
+        self.assertEqual(repaired.count(zoom),1)
+        self.assertEqual(repaired.replace(tag,'').replace(zoom,''),original)
+        desktop=(self.copy/dist/'desktop.html').read_text(encoding='utf-8')
+        self.assertEqual(desktop.count(zoom),1)
+        self.assertEqual(desktop.replace(zoom,''),(target.PROTECTED/dist/'desktop.html').read_text(encoding='utf-8'))
+        cap=json.loads((self.copy/'src-tauri/capabilities/wsm-native-zoom.json').read_text(encoding='utf8'))
+        self.assertEqual(cap,target.ZOOM_CAPABILITY)
         self.assertTrue((self.copy/dist/'personal-ui-runtime-repair.js').is_file())
 
     def test_architecture_source_audit(self):

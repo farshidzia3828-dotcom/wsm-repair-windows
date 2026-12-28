@@ -26,24 +26,21 @@ html,body,#root,#root>.w-full{box-sizing:border-box!important;width:100%!importa
 :host(.wsm-personal-ui-desktop) .wsm-locker-tab,:host(.wsm-personal-ui-child) .wsm-locker-tab{display:none!important}
 .club-workspace{display:grid!important;grid-template-columns:minmax(0,1fr)!important;grid-template-rows:minmax(0,1fr)!important;box-sizing:border-box!important;width:100%!important;max-width:100%!important;height:100%!important;min-width:0!important;min-height:0!important;margin:0!important;overflow:hidden!important}
 .club-main{display:grid!important;grid-template-columns:minmax(0,1fr)!important;grid-template-rows:auto minmax(0,1fr)!important;box-sizing:border-box!important;width:100%!important;max-width:100%!important;height:100%!important;min-width:0!important;min-height:0!important;margin:0!important;overflow:hidden!important}
+.club-topbar #club-header-title{display:none!important}
 .club-topbar{box-sizing:border-box!important;width:100%!important;max-width:100%!important;min-width:0!important;flex:0 0 auto!important}
-.club-view-host{box-sizing:border-box!important;width:100%!important;max-width:none!important;min-width:0!important;min-height:0!important;height:auto!important;margin:0!important;overflow-x:hidden!important;overflow-y:auto!important;overscroll-behavior:contain!important;scrollbar-gutter:stable!important;-webkit-overflow-scrolling:touch!important;touch-action:pan-y!important}
+.club-view-host{box-sizing:border-box!important;width:100%!important;max-width:none!important;min-width:0!important;min-height:0!important;height:auto!important;margin:0!important;overflow-x:hidden!important;overflow-y:auto!important;overscroll-behavior:contain!important;-webkit-overflow-scrolling:touch!important;touch-action:pan-y!important}
 .club-view-host>.shell,.club-view-host .shell{box-sizing:border-box!important;width:100%!important;max-width:none!important;min-width:0!important;margin-inline:0!important}
 .club-view-host :is(.grid,.formgrid,.toolbar,.row,.actions,.head,.card,.panel){min-width:0!important;max-width:100%}
 .club-view-host .tablewrap{box-sizing:border-box!important;width:100%!important;max-width:100%!important;min-width:0!important;overflow:auto!important;overscroll-behavior:contain!important}
 .club-view-host table{max-width:none}
-.club-view-host :is(input,select,textarea,button){max-width:100%}
-:host(.wsm-personal-ui-desktop) .club-view-host{padding:16px 18px 24px!important}
 :host(.wsm-personal-ui-desktop) :is(.club-topbar,.top,.card,.panel){-webkit-backdrop-filter:none!important;backdrop-filter:none!important;box-shadow:none!important}
 :host(.wsm-personal-ui-child) .club-topbar{padding-inline-end:70px!important}
-:host(.wsm-personal-ui-child) .club-view-host{padding:12px 14px 18px!important}
 :host(.wsm-personal-ui-pos) .club-main,:host(.wsm-personal-ui-attendance) .club-main{grid-template-rows:minmax(0,1fr)!important}
 :host(.wsm-personal-ui-pos) .club-topbar,:host(.wsm-personal-ui-attendance) .club-topbar{display:none!important}
-:host(.wsm-personal-ui-pos) .club-view-host{height:100%!important;padding:0!important;overflow:hidden!important;scrollbar-gutter:auto!important}
-:host(.wsm-personal-ui-attendance) .club-view-host{height:100%!important;padding:12px 14px 18px!important;overflow-x:hidden!important;overflow-y:auto!important;overscroll-behavior:contain!important}
+:host(.wsm-personal-ui-pos) .club-view-host{height:100%!important;overflow:hidden!important;scrollbar-gutter:auto!important}
+:host(.wsm-personal-ui-attendance) .club-view-host{height:100%!important;overflow-x:hidden!important;overflow-y:auto!important;overscroll-behavior:contain!important}
 :host(.wsm-personal-ui-pos) .club-pos-page,:host(.wsm-personal-ui-attendance) .club-attendance-page{box-sizing:border-box!important;width:100%!important;max-width:100%!important;height:100%!important;min-width:0!important;min-height:0!important;margin:0!important;overflow:auto!important;overscroll-behavior:contain!important}
-@media(max-width:900px){:host(.wsm-personal-ui-desktop) .club-view-host{padding:12px!important}.club-view-host .grid{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
-@media(max-width:620px){.club-view-host{scrollbar-gutter:auto!important}.club-view-host .grid,.club-view-host .formgrid{grid-template-columns:minmax(0,1fr)!important}.club-view-host .card{padding:12px!important}}
+@media(max-width:620px){.club-view-host{scrollbar-gutter:auto!important}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 `;
 
@@ -55,13 +52,25 @@ html,body,#root,#root>.w-full{box-sizing:border-box!important;width:100%!importa
     host.classList.toggle('wsm-personal-ui-attendance', value === 'attendance');
   }
 
+  // The canonical document injects a desktop typography sheet. On the three
+  // club administration routes remove only its sizing rules, restoring them
+  // intact on every other route so Store/Site remain unchanged.
+  const readableStyle = document.getElementById('wsm-desktop-readable-ui');
+  const readableOriginal = readableStyle ? readableStyle.textContent : null;
+  const readableSizing = /^#root (?:h1\{|h2\{|p,#root label,#root li\{|\[class~="text-xs"\]|\[class~="text-3xl"\]|table :is\(th,td\)|:is\(input,select,textarea\)|:is\(input,textarea\)::placeholder|button\{|button\[type="submit"\]|\[class~="p-3"\]|\[class~="p-5"\]|\.panel,#root \.panel-solid\{)/;
+  const readableWebSizing = readableOriginal === null ? null : readableOriginal.split('\n').filter(line => !readableSizing.test(line.trim())).join('\n');
   function syncRouteClass() {
     const value = route();
     // Document-level sizing is only required by these admin routes. Do not
     // alter otherwise healthy store pages such as products, orders or reports.
     const documentRoute = (location.hash.split('?')[0] || '').replace(/^#\/?/, '');
     const documentStyle = document.getElementById(DOCUMENT_STYLE_ID);
-    if (documentStyle) documentStyle.textContent = ['users', 'security', 'activity'].includes(documentRoute) ? DOCUMENT_CSS : '';
+    const adminRoute = ['users', 'security', 'activity'].includes(documentRoute);
+    if (documentStyle) documentStyle.textContent = adminRoute ? DOCUMENT_CSS : '';
+    if (readableStyle) {
+      const desired = (adminRoute || value === 'lockers') ? readableWebSizing : readableOriginal;
+      if (readableStyle.textContent !== desired) readableStyle.textContent = desired;
+    }
     document.body.classList.toggle('wsm-personal-ui-pos', value === 'pos');
     document.body.classList.toggle('wsm-personal-ui-attendance', value === 'attendance');
     document.querySelectorAll('.wsm-club-host').forEach(applyHostClasses);
@@ -70,14 +79,45 @@ html,body,#root,#root>.w-full{box-sizing:border-box!important;width:100%!importa
   // The club renderer replaces shadowRoot.innerHTML during its lifecycle.
   // Observe each open root itself: document observers cannot see shadow DOM.
   const observedShadows = new WeakSet();
+  // The bundled renderer conditionally appends a desktop-only typography block
+  // to its own stylesheet. Remove exactly that identified block, not web CSS:
+  // it forces enlarged controls, cards, fonts and POS metrics independently of DPI.
+  const desktopSizeStart = '\n.club-sidebar,.club-mobile-nav{display:none!important}\n.club-workspace{display:grid!important;grid-template-columns:minmax(0,1fr)!important;min-height:100dvh!important';
+  const desktopSizeEnd = '@media(max-width:760px){.club-view-host{padding:12px!important}.club-topbar{padding:10px 12px!important}}\n';
+  const sizedStyles = new WeakMap();
+  function restoreWebSizing(root) {
+    for (const style of root.querySelectorAll('style')) {
+      if (style.id === STYLE_ID) continue;
+      let text = style.textContent;
+      if (sizedStyles.get(style) === text) continue;
+      const original = text;
+      const start = text.indexOf(desktopSizeStart);
+      if (start >= 0) {
+        const end = text.indexOf(desktopSizeEnd, start);
+        if (end >= 0 && text.indexOf(desktopSizeStart, start + 1) < 0)
+          text = text.slice(0, start) + text.slice(end + desktopSizeEnd.length);
+      }
+      // A second, packaged-only block also changes web font and card/table
+      // metrics. Keep its layout fixes, but remove only its sizing overrides.
+      text = text.replace(':host{font-family:Vazirmatn,Tahoma,"Segoe UI",sans-serif!important}\n/* Desktop Tauri', '/* Desktop Tauri');
+      text = text.replace('.club-view-host .card{box-sizing:border-box!important;border:1px solid #444!important;border-radius:8px!important;background-color:#1a1a1a!important;padding:15px!important;margin-bottom:10px!important;line-height:1.5!important}', '.club-view-host .card{box-sizing:border-box!important;border:1px solid #444!important;border-radius:8px!important;background-color:#1a1a1a!important;margin-bottom:10px!important}');
+      text = text.replace('.member-table th,.member-table td{padding:12px!important;line-height:1.5!important;vertical-align:middle!important}', '.member-table th,.member-table td{vertical-align:middle!important}');
+      sizedStyles.set(style, text);
+      if (text !== original) style.textContent = text;
+    }
+  }
   function installShadow(host) {
     const root = host && host.shadowRoot;
     if (!root) return false;
+    restoreWebSizing(root);
     applyHostClasses(host);
     if (!observedShadows.has(root)) {
       observedShadows.add(root);
       new MutationObserver(() => {
-        if (host.isConnected && host.shadowRoot === root && !root.getElementById(STYLE_ID)) installShadow(host);
+        if (host.isConnected && host.shadowRoot === root) {
+          restoreWebSizing(root);
+          if (!root.getElementById(STYLE_ID)) installShadow(host);
+        }
       }).observe(root, { childList: true });
     }
     if (root.getElementById(STYLE_ID)) return false;
