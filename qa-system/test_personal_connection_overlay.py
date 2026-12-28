@@ -32,7 +32,7 @@ class OverlayTests(unittest.TestCase):
     def tearDownClass(cls): cls.temp.cleanup()
 
     def test_isolated_copy_and_canonical_source(self):
-        self.assertEqual(len(prep.manifest(target.PROTECTED)),567)
+        self.assertEqual(len(prep.manifest(target.PROTECTED)),568)
         self.assertEqual(prep.aggregate(prep.manifest(target.PROTECTED)),target.EXPECTED)
         with self.assertRaises(ValueError): target.overlay(target.PROTECTED,Path(DEPS))
         with self.assertRaises(ValueError): target.overlay(self.copy,Path(DEPS))

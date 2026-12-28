@@ -35,7 +35,7 @@ DOCTOR = HERE / "personal_build_doctor.py"
 PREPARE = HERE / "prepare_personal_build.py"
 
 WINDOWS_TARGET = "x86_64-pc-windows-msvc"
-CANONICAL_SOURCE_HASH = "7048ae25216273ba2b38305ab99ffbc166a7d6bd423f46abc5788d979151a654"
+CANONICAL_SOURCE_HASH = "ab1de68bfd96ef417030f0e01d8fdd1c4c5d808b44eb997b6bd1d7c1dd223ae2"
 TAURI_APP_FORBIDDEN_KEYS = frozenset({"build", "bundle", "plugins", "tauri"})
 TAURI_BUILD_KEYS = frozenset({"frontendDist", "beforeBuildCommand", "beforeDevCommand",
                               "devUrl", "beforeBundleCommand"})
@@ -472,6 +472,15 @@ class Engine:
             return self._blocked("PREPARE_CONFIG", problem="bundle.windows is not an object",
                                  evidence={"mode": self.mode, "config": str(config_path)})
         windows["webviewInstallMode"] = {"type": self.mode, "silent": True}
+        if self.connection_overlay_modules is not None and (os.name == "nt" or os.environ.get("WSM_SIDECAR_PATH")):
+            sidecar = Path(os.environ.get("WSM_SIDECAR_PATH", ""))
+            if not sidecar.is_file() or sidecar.stat().st_size == 0:
+                return self._blocked("PREPARE_CONFIG", problem="WINDOWS_SIDECAR_MISSING")
+            target = self.copy / "src-tauri/binaries/wsm-local-bridge-x86_64-pc-windows-msvc.exe"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(sidecar, target)
+            self.artifacts["sidecar_sha256"] = sha256_file(target)
+            bundle["externalBin"] = ["binaries/wsm-local-bridge"]
         problems = validate_tauri_config(config, self.mode)
         evidence = write_config_evidence(self.evidence, before, config)
         if problems:
@@ -838,6 +847,17 @@ class Engine:
                     install_dir.is_dir() and files_report["executable"] and
                     files_report["executable"]["size"] > 0):
                 wrapper["status"] = "INSTALL_SUCCESS"
+                if self.artifacts.get("sidecar_sha256"):
+                    sidecar = install_dir / "wsm-local-bridge.exe"
+                    if not sidecar.is_file() or sha256_file(sidecar) != self.artifacts["sidecar_sha256"]:
+                        wrapper["status"] = "SIDECAR_MISSING_OR_MISMATCHED"
+                    else:
+                        check = subprocess.run([str(sidecar), "--help"], stdout=subprocess.DEVNULL,
+                                               stderr=subprocess.DEVNULL, timeout=45, check=False)
+                        if check.returncode != 0:
+                            wrapper["status"] = "SIDECAR_STARTUP_FAILED"
+                        else:
+                            files_report["sidecar"] = {"path": sidecar.name, "sha256": sha256_file(sidecar), "startup": "PASS"}
         except Exception as exc:
             wrapper["status"] = "WRAPPER_ERROR"
             result["stderr"] = (result.get("stderr") or "") + f"INSTALL_WRAPPER_ERROR: {type(exc).__name__}\n"

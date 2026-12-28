@@ -479,6 +479,28 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $version -ne '0.25.12') { throw 'Connection bundler verification failed.' }
           "CONNECTION_NODE_MODULES=$modules" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
 
+      - name: Install isolated bridge build dependencies
+        shell: pwsh
+        run: |
+          $sidecarDeps = Join-Path $env:RUNNER_TEMP 'wsm-sidecar-dependencies'
+          python -m pip install --disable-pip-version-check --target "$sidecarDeps" -r source68/wp-store-manager/bridge/requirements.txt pyinstaller==6.11.1
+          if ($LASTEXITCODE -ne 0) { throw 'Bridge build dependency installation failed.' }
+          "WSM_SIDECAR_DEPS=$sidecarDeps" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Test Windows discovery and build sidecar
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = $env:WSM_SIDECAR_DEPS
+          $env:PYTHONDONTWRITEBYTECODE = '1'
+          python qa-system/test_hardware_discovery_inventory.py
+          if ($LASTEXITCODE -ne 0) { throw 'Hardware discovery fixtures failed.' }
+          python qa-system/test_hardware_sidecar_packaging.py
+          if ($LASTEXITCODE -ne 0) { throw 'Sidecar packaging fixtures failed.' }
+          python qa-system/test_hardware_discovery_windows.py
+          if ($LASTEXITCODE -ne 0) { throw 'Windows discovery API tests failed.' }
+          python qa-system/prepare_hardware_sidecar.py
+          if ($LASTEXITCODE -ne 0) { throw 'Sidecar build failed.' }
+
       - name: Run Personal build engine
         shell: pwsh
         run: |

@@ -15,7 +15,7 @@ from overlay_failure_evidence import OverlayObserver
 
 HERE = Path(__file__).resolve().parent
 PROTECTED = (HERE.parent/'source68'/'wp-store-manager').resolve()
-EXPECTED = '7048ae25216273ba2b38305ab99ffbc166a7d6bd423f46abc5788d979151a654'
+EXPECTED = 'ab1de68bfd96ef417030f0e01d8fdd1c4c5d808b44eb997b6bd1d7c1dd223ae2'
 API = 'https://rointansupplement.ir/wp-json/wsm/v1/'
 SCOPE = [{'url':API}, {'url':API+'**'}, {'url':API+'handshake'}]
 CHILD_CLOSE_CAPABILITY = {'identifier':'wsm-child-close','windows':['wsm-pos-window','wsm-attendance-window'],'permissions':['core:window:allow-close']}
@@ -86,7 +86,7 @@ def overlay(copy: Path, node_modules: Path, observer=None):
     if any(p.is_symlink() for p in copy.rglob('*')): raise ValueError('SYMLINK_FORBIDDEN')
     observer.set_stage('O01_SOURCE_CANONICAL')
     before = prep.manifest(copy)
-    if len(before) != 567 or prep.aggregate(before) != EXPECTED: raise ValueError('NONCANONICAL_COPY')
+    if len(before) != 568 or prep.aggregate(before) != EXPECTED: raise ValueError('NONCANONICAL_COPY')
     observer.set_stage('O02_DEPENDENCIES_VALIDATED')
     versions = tuple(json.loads((node_modules/p/'package.json').read_text(encoding='utf-8-sig'))['version']
                      for p in ('@tauri-apps/plugin-http', '@tauri-apps/api', 'esbuild'))
@@ -621,7 +621,7 @@ def audit_experimental_overlay(copy: Path, expected_hashes):
                 and current.get('bundle',{}).get('resources') == baseline.get('bundle',{}).get('resources'))
     def source():
         current = prep.manifest(PROTECTED)
-        return len(current) == 567 and prep.aggregate(current) == EXPECTED
+        return len(current) == 568 and prep.aggregate(current) == EXPECTED
     check('audited_file_integrity','overlay manifest',hashes)
     # Report every audited input separately so a build-time change can be
     # diagnosed without weakening the comparison or exposing file contents.

@@ -30,10 +30,20 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
+from windows_notifications import DeviceNotifications
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+
+# Frozen console processes can inherit a legacy Windows code page even when
+# launched by the desktop shell with piped output. Never fail on Unicode text.
+if os.name == "nt" and getattr(sys, "frozen", False):
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError, ValueError):
+            pass
 
 APP_VERSION = "2.3.17"
 _DEVICE_ID_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
@@ -239,6 +249,25 @@ class os_probe:
         return os_probe._json_rows(os_probe._powershell(scripts[device_class]))
 
     @staticmethod
+    def _probe_all_pnp():
+        if platform.system() != 'Windows':
+            return []
+        # Fixed command, metadata only, used only if SetupAPI is unavailable.
+        script = "Get-PnpDevice -PresentOnly -ErrorAction Stop | Select-Object FriendlyName,InstanceId,Class,Status | ConvertTo-Json -Compress"
+        cim = ("Get-CimInstance Win32_PnPEntity -ErrorAction Stop | Where-Object { $_.Present -eq $true } | "
+               "Select-Object @{Name='FriendlyName';Expression={$_.Name}}, "
+               "@{Name='InstanceId';Expression={$_.PNPDeviceID}}, "
+               "@{Name='Class';Expression={$_.PNPClass}},Status | ConvertTo-Json -Compress")
+        try:
+            rows = os_probe._json_rows(os_probe._powershell(script))
+        except (RuntimeError, ValueError, TypeError):
+            rows = os_probe._json_rows(os_probe._powershell(cim))
+        return [{'name': str(row.get('FriendlyName') or row.get('InstanceId') or 'Windows device')[:160],
+                 'instance_id': str(row.get('InstanceId') or '')[:512],
+                 'pnp_class': str(row.get('Class') or '')[:80], 'source': 'os_probe'}
+                for row in rows if isinstance(row, dict) and row.get('InstanceId')]
+
+    @staticmethod
     def _probe_usb_hid():
         mock = os_probe._mock('usb_hid')
         if mock is not None:
@@ -316,7 +345,7 @@ class os_probe:
     def collect():
         items=[]; warnings=[]
         os_probe._probe_context.warnings = warnings
-        for kind, fn in (('printers',os_probe.probe_printers),('com_ports',os_probe.probe_com_ports),
+        for kind, fn in (('pnp',lambda: os_probe._safe('all_pnp')), ('printers',os_probe.probe_printers),('com_ports',os_probe.probe_com_ports),
                          ('usb_hid',os_probe.probe_usb_hid),('fingerprint',os_probe.probe_fingerprint)):
             try:
                 for item in fn(): items.append({**item, 'os_kind':kind})
@@ -2234,7 +2263,7 @@ def normalize_hardware_device(body: dict) -> dict:
         "usb_serial": usb_serial, "usb_path": usb_path, "identity_ambiguous": identity_ambiguous,
         "ambiguous_index": ambiguous_index, "manufacturer": manufacturer, "product": product,
         "api_path": api_path, "pnp_instance_id": pnp_instance_id, "pnp_class": pnp_class,
-        "pnp_hardware_ids": pnp_hardware_ids, "discovered": last_scan_only,
+        "pnp_hardware_ids": pnp_hardware_ids, "driver_problem_code": max(0, min(65535, _strict_config_int(body.get("driver_problem_code", 0), "driver problem"))), "discovered": last_scan_only,
     }
     if device["auto_open_on_allowed"] and dtype not in ("modbus_gate", "serial_gate"):
         raise ValueError("بازشدن خودکار فقط برای گیت Modbus TCP/RTU پشتیبانی می‌شود؛ رلهٔ عمومی را دستی پیکربندی کنید.")
@@ -2266,7 +2295,13 @@ def _hardware_status(device: dict) -> dict:
 
 
 def public_hardware_device(device: dict) -> dict:
+    status = _hardware_status(device)
+    candidate = device.get("type") in ("network_candidate", "serial_candidate", "usb_candidate", "windows_candidate")
+    unavailable_sdk = any(name in (str(device.get("manufacturer", "")) + " " + str(device.get("name", ""))).casefold() for name in ("virdi", "suprema", "anviz"))
+    state = ("DRIVER_ERROR" if device.get("driver_problem_code") else "CONNECTOR_REQUIRED" if candidate or unavailable_sdk
+             else "CONNECTED" if status.get("verified") and status.get("online") is True else "DISCOVERED")
     return {
+        "discovery_state": state, "driver_problem_code": int(device.get("driver_problem_code", 0) or 0),
         "id": str(device.get("id") or _hardware_identifier(device)), "type": device.get("type", "network_candidate"),
         "type_label": _HARDWARE_TYPE_LABELS.get(device.get("type", ""), "سخت‌افزار"),
         "transport": device.get("transport", "tcp"), "protocol": device.get("protocol", ""),
@@ -2282,7 +2317,7 @@ def public_hardware_device(device: dict) -> dict:
         "auto_open_on_allowed": bool(device.get("auto_open_on_allowed", False)),
         "open_directions": device.get("open_directions", ["in"]),
         "pnp_instance_id": device.get("pnp_instance_id", ""), "pnp_class": device.get("pnp_class", ""),
-        "pnp_hardware_ids": device.get("pnp_hardware_ids", []), "status": _hardware_status(device),
+        "pnp_hardware_ids": device.get("pnp_hardware_ids", []), "status": status,
     }
 
 
@@ -2479,6 +2514,14 @@ def _enumerate_windows_pnp_devices() -> tuple[list[dict], list[str]]:
         _fields_ = [("cbSize", wintypes.DWORD), ("ClassGuid", _GUID), ("DevInst", wintypes.DWORD),
                     ("Reserved", ctypes.c_size_t)]
 
+    try:
+        cfgmgr = ctypes.WinDLL("cfgmgr32", use_last_error=True)
+        node_status = cfgmgr.CM_Get_DevNode_Status
+        node_status.argtypes = [ctypes.POINTER(wintypes.ULONG), ctypes.POINTER(wintypes.ULONG), wintypes.DWORD, wintypes.ULONG]
+        node_status.restype = wintypes.DWORD
+    except (OSError, AttributeError):
+        node_status = None
+
     get_class_devs = setupapi.SetupDiGetClassDevsW
     get_class_devs.argtypes = [ctypes.POINTER(_GUID), wintypes.LPCWSTR, wintypes.HWND, wintypes.DWORD]
     get_class_devs.restype = ctypes.c_void_p
@@ -2518,10 +2561,9 @@ def _enumerate_windows_pnp_devices() -> tuple[list[dict], list[str]]:
         return values if multi else (values[0] if values else "")
 
     items, warnings = [], []
-    relevant_classes = {"ports", "printer", "printqueue", "bluetooth", "hidclass", "image", "camera",
-                        "biometric", "smartcardreader", "modem", "usb"}
     try:
-        for index in range(4096):
+        index = 0
+        while True:
             info = _SP_DEVINFO_DATA()
             info.cbSize = ctypes.sizeof(_SP_DEVINFO_DATA)
             if not enum_device(handle, index, ctypes.byref(info)):
@@ -2529,6 +2571,7 @@ def _enumerate_windows_pnp_devices() -> tuple[list[dict], list[str]]:
                 if error != 259:  # ERROR_NO_MORE_ITEMS
                     warnings.append("windows-pnp-enumeration: error " + str(error))
                 break
+            index += 1
             needed = wintypes.DWORD()
             get_instance_id(handle, ctypes.byref(info), None, 0, ctypes.byref(needed))
             instance_buf = ctypes.create_unicode_buffer(max(1, int(needed.value)))
@@ -2541,20 +2584,15 @@ def _enumerate_windows_pnp_devices() -> tuple[list[dict], list[str]]:
             hardware_ids = prop(info, 1, multi=True)
             if not isinstance(hardware_ids, list):
                 hardware_ids = []
-            upper_id = instance_id.upper()
-            class_key = class_name.casefold()
-            relevant_bus = upper_id.startswith(("USB\\", "USBSTOR\\", "HID\\", "BTH\\", "BTHENUM\\", "SWD\\PRINTENUM\\"))
-            if not relevant_bus and class_key not in relevant_classes:
-                continue
-            if "ROOT_HUB" in upper_id or "ROOT\\" == upper_id[:5] or "&MI_" in upper_id:
-                continue
             id_text = " ".join([instance_id] + hardware_ids)
             vid_match = re.search(r"VID_([0-9A-F]{4})", id_text, re.I)
             pid_match = re.search(r"PID_([0-9A-F]{4})", id_text, re.I)
             vid = vid_match.group(1).lower() if vid_match else ""
             pid = pid_match.group(1).lower() if pid_match else ""
             com_match = re.search(r"\b(COM[0-9]+)\b", friendly + " " + instance_id, re.I)
-            base = {"name": friendly, "model": str(prop(info, 0) or friendly)[:120],
+            status_flags, problem = wintypes.ULONG(), wintypes.ULONG()
+            has_driver_error = bool(node_status and node_status(ctypes.byref(status_flags), ctypes.byref(problem), info.DevInst, 0) == 0 and problem.value)
+            base = {"driver_problem_code": int(problem.value) if has_driver_error else 0, "name": friendly, "model": str(prop(info, 0) or friendly)[:120],
                     "manufacturer": manufacturer, "pnp_instance_id": instance_id,
                     "pnp_class": class_name, "pnp_hardware_ids": hardware_ids[:16], "discovered": True}
             if com_match:
@@ -2649,7 +2687,7 @@ def _auto_candidate_is_configured(candidate: dict, cfg: dict) -> bool:
             continue
         if candidate.get("pnp_instance_id") and str(item.get("pnp_instance_id", "")).casefold() == str(candidate["pnp_instance_id"]).casefold():
             return True
-        if candidate.get("serial_port") and str(item.get("serial_port", "")).casefold() == str(candidate["serial_port"]).casefold():
+        if not candidate.get("pnp_instance_id") and candidate.get("serial_port") and str(item.get("serial_port", "")).casefold() == str(candidate["serial_port"]).casefold():
             return True
         if candidate.get("usb_vendor_id") and candidate.get("usb_product_id"):
             if (str(item.get("usb_vendor_id", "")).lower() == str(candidate["usb_vendor_id"]).lower()
@@ -2666,9 +2704,14 @@ def _auto_candidate_is_configured(candidate: dict, cfg: dict) -> bool:
 def _collect_auto_discovery_items(cfg: dict, network_ports: list[tuple[str, int]] | None = None,
                                   network_warnings: list[str] | None = None,
                                   network_scan_ms: int = 0) -> dict:
-    serial_items, serial_errors = _enumerate_serial_ports()
-    usb_items, usb_errors = _enumerate_usb_devices()
-    pnp_items, pnp_errors = _enumerate_windows_pnp_devices()
+    def safe_enumerate(provider, label):
+        try:
+            return provider()
+        except Exception:
+            return [], [label + ": provider failed"]
+    serial_items, serial_errors = safe_enumerate(_enumerate_serial_ports, "serial")
+    usb_items, usb_errors = safe_enumerate(_enumerate_usb_devices, "usb")
+    pnp_items, pnp_errors = safe_enumerate(_enumerate_windows_pnp_devices, "pnp")
     # An unexpectedly repeated location must remain visible as ambiguous.
     from collections import Counter
     location_keys = [(str(x.get("usb_vendor_id", "")).lower(), str(x.get("usb_product_id", "")).lower(), str(x.get("usb_path", "")).casefold()) for x in usb_items]
@@ -2678,36 +2721,29 @@ def _collect_auto_discovery_items(cfg: dict, network_ports: list[tuple[str, int]
             item["identity_ambiguous"], item["ambiguous_index"] = True, i + 1
             item["id"] = _hardware_identifier(item)
     candidates, warnings = [], list(serial_errors) + list(usb_errors) + list(pnp_errors) + list(network_warnings or [])
-    seen_serial, seen_usb, seen_usb_serials, seen_pnp, seen_network = set(), set(), set(), set(), set()
-    for item in list(serial_items) + list(usb_items) + list(pnp_items):
-        if item.get("serial_port"):
-            key = str(item["serial_port"]).casefold()
-            if key in seen_serial:
+    seen_pnp, seen_network = set(), set()
+    def strong_key(item):
+        serial = str(item.get("usb_serial", "") or "").strip().casefold()
+        vid, pid = str(item.get("usb_vendor_id", "")).lower(), str(item.get("usb_product_id", "")).lower()
+        if serial and vid and pid:
+            return ("usb-serial", vid, pid, serial)
+        path = str(item.get("usb_path", "") or "").strip().casefold()
+        if path:
+            return ("path", path)
+        return None
+    counts = Counter(key for item in serial_items + usb_items + pnp_items if (key := strong_key(item)))
+    seen_strong = set()
+    for item in list(pnp_items) + list(serial_items) + list(usb_items):
+        instance = str(item.get("pnp_instance_id", "") or "").strip().casefold()
+        if instance:
+            if instance in seen_pnp:
                 continue
-            seen_serial.add(key)
-        elif item.get("usb_vendor_id") and item.get("usb_product_id"):
-            pair = (str(item["usb_vendor_id"]).lower(), str(item["usb_product_id"]).lower())
-            serial = str(item.get("usb_serial", "") or "").strip().casefold()
-            instance = str(item.get("pnp_instance_id", "") or "").strip().casefold()
-            # VID/PID identifies a model, not an individual device. Only merge a
-            # PnP node with a USB record if the instance's last component matches
-            # a nonempty USB serial. Otherwise retain both as unverified candidates.
-            instance_serial = instance.rsplit("\\", 1)[-1] if instance else ""
-            if instance and instance_serial and (*pair, instance_serial) in seen_usb_serials:
-                continue
-            path = str(item.get("usb_path", "") or "").strip().casefold()
-            ambiguous = int(item.get("ambiguous_index", 0) or 0) if item.get("identity_ambiguous") else 0
-            key = (*pair, serial, instance, path, ambiguous)
-            if key in seen_usb:
-                continue
-            seen_usb.add(key)
-            if serial and not instance:
-                seen_usb_serials.add((*pair, serial))
-        elif item.get("pnp_instance_id"):
-            key = str(item["pnp_instance_id"]).casefold()
-            if key in seen_pnp:
-                continue
-            seen_pnp.add(key)
+            seen_pnp.add(instance)
+        key = strong_key(item)
+        if not instance and key and key in seen_strong and counts[key] == 2:
+            continue
+        if key:
+            seen_strong.add(key)
         if _auto_candidate_is_configured(item, cfg):
             continue
         details = {"verified": False}
@@ -2741,7 +2777,9 @@ def _collect_auto_discovery_items(cfg: dict, network_ports: list[tuple[str, int]
     candidates = [{**item, "source": "bridge"} for item in candidates]
     observed = []
     try:
-        os_rows, os_warnings = os_probe.collect()
+        # On Windows, SetupAPI is authoritative; shell-based OS collection is
+        # only a fallback when the primary provider failed or returned no nodes.
+        os_rows, os_warnings = (os_probe.collect() if os.name != "nt" or pnp_errors or not pnp_items else ([], []))
         os_keys = [(str(x.get("vendor_id", "")).lower(), str(x.get("product_id", "")).lower(), str(x.get("path", "")).casefold()) for x in os_rows]
         os_counts = Counter(k for k in os_keys if all(k))
         observed = [x for n, raw in enumerate(os_rows) if (x := _os_candidate({**raw, "identity_ambiguous": bool(os_keys[n][2] and os_counts[os_keys[n]] > 1)}, n)) is not None]
@@ -2782,6 +2820,8 @@ def _auto_discovery_watch_loop(stop_event: threading.Event) -> None:
     network_ports, network_warnings, network_scan_ms = [], [], 0
     next_network_scan = 0.0
     previous_signature = None
+    notification = DeviceNotifications(_AUTO_DISCOVERY_WAKE.set)
+    native_notifications = notification.start()
     while not stop_event.is_set():
         try:
             try:
@@ -2812,8 +2852,16 @@ def _auto_discovery_watch_loop(stop_event: threading.Event) -> None:
                 _AUTO_DISCOVERY_STATE.update(payload)
             if not stop_event.is_set():
                 publish_local_event("hardware_discovery", payload)
-        _AUTO_DISCOVERY_WAKE.wait(AUTO_LOCAL_SCAN_SECONDS)
+        if native_notifications:
+            # Avoid local polling while the native subscription is active. The
+            # short wait exists solely to observe shutdown, not to enumerate.
+            while not stop_event.is_set():
+                if _AUTO_DISCOVERY_WAKE.wait(1):
+                    break
+        else:
+            _AUTO_DISCOVERY_WAKE.wait(AUTO_LOCAL_SCAN_SECONDS)
         _AUTO_DISCOVERY_WAKE.clear()
+    notification.close()
 
 
 def _auto_discovery_snapshot() -> dict:
@@ -3299,7 +3347,13 @@ def _probe_hardware_device_unlocked(device: dict) -> dict:
 
 
 def probe_hardware_device(device: dict) -> dict:
-    if str(device.get("type", "")) in ("thermal_printer", "label_printer", "network_printer"):
+    dtype = str(device.get("type", ""))
+    vendor = (str(device.get("manufacturer", "")) + " " + str(device.get("name", ""))).casefold()
+    if dtype in ("network_candidate", "serial_candidate", "usb_candidate", "windows_candidate") or any(
+            name in vendor for name in ("virdi", "suprema", "anviz")):
+        return {"online": None, "state": "connector_required", "verified": False,
+                "error": "ابتدا connector دستگاه را انتخاب و پیکربندی کنید."}
+    if dtype in ("thermal_printer", "label_printer", "network_printer"):
         with _printer_lock(device):
             return _probe_hardware_device_unlocked(device)
     return _probe_hardware_device_unlocked(device)
@@ -3392,174 +3446,16 @@ def _open_gate_for_authorized_event(cfg: dict, event: dict, result: dict) -> lis
 
 
 def discover_hardware_devices(cfg: dict) -> dict:
+    """Refresh inventory without sending protocol payloads to unconfigured devices."""
     started = time.perf_counter()
-    open_ports, scan_warnings = _scan_tcp_ports(cfg)
-    discovered = []
-    verified_zk = set()
-    configured_zk_hosts = {str(item.get("host", "")) for item in cfg.get("zkteco_devices", []) if item.get("host")}
-    tcp_zk_hosts = sorted({host for host, port in open_ports if port == DEFAULT_PORT},
-                          key=lambda host: int(ipaddress.IPv4Address(host)))
+    ports, warnings = _scan_tcp_ports(cfg)
+    result = _collect_auto_discovery_items(cfg, ports, warnings,
+                                           round((time.perf_counter() - started) * 1000))
+    result.update(devices=_local_api_items(cfg), dependencies=_available_hardware_dependencies(),
+                  scan_ms=round((time.perf_counter() - started) * 1000, 1),
+                  probe="TCP reachability and OS metadata only; protocol not verified")
+    return result
 
-    def check_zk(host: str):
-        configured = _configured_zk_by_address(cfg, host, DEFAULT_PORT)
-        device = configured or build_zk_device(host, DEFAULT_PORT, "0", "ZKTeco " + host, "in", "tcp", 0.55)
-        info = probe_device(device)
-        return device, info, configured is not None
-
-    with ThreadPoolExecutor(max_workers=min(16, max(1, len(tcp_zk_hosts)))) as executor:
-        zk_results = list(executor.map(check_zk, tcp_zk_hosts)) if tcp_zk_hosts else []
-    for device, info, was_configured in zk_results:
-        if info.get("online"):
-            device.update({key: info.get(key) for key in ("model", "serial_number", "firmware", "platform", "mac", "counts") if info.get(key) is not None})
-            device["timeout"] = float(device.get("timeout", 8.0) or 8.0)
-            saved = device if was_configured else add_or_replace_zk_device(cfg, device)
-            verified_zk.add(device["host"])
-            discovered.append(public_device(saved))
-            _log_hardware_event(saved, "شناسایی ZKTeco TCP", "online", str(info.get("model") or info.get("firmware") or "PyZK"))
-
-    dependencies = _available_hardware_dependencies()
-    for raw in cfg.get("zkteco_devices", []):
-        if str(raw.get("transport", "tcp")).lower() != "udp":
-            continue
-        configured = _configured_zk_by_address(cfg, str(raw.get("host", "")), int(raw.get("port", DEFAULT_PORT)))
-        if not configured or configured["host"] in verified_zk:
-            continue
-        info = probe_device(configured)
-        if info.get("online"):
-            configured.update({key: info.get(key) for key in ("model", "serial_number", "firmware", "platform", "mac", "counts") if info.get(key) is not None})
-            verified_zk.add(configured["host"])
-            discovered.append(public_device(configured))
-            _log_hardware_event(configured, "آزمون ZKTeco UDP ذخیره‌شده", "online", str(info.get("model") or info.get("firmware") or "PyZK"))
-
-    if dependencies.get("pyzk", {}).get("installed"):
-        networks, own = _local_scan_networks(cfg)
-        udp_targets = [str(host) for network in networks for host in network.hosts()
-                       if host not in own and str(host) not in verified_zk and str(host) not in configured_zk_hosts]
-        if udp_targets:
-            with ThreadPoolExecutor(max_workers=min(64, len(udp_targets))) as executor:
-                for host, result in zip(udp_targets, executor.map(_probe_udp_zkteco, udp_targets)):
-                    device, info = result
-                    if device and info.get("online"):
-                        device["timeout"] = 8.0
-                        saved = add_or_replace_zk_device(cfg, device)
-                        verified_zk.add(host)
-                        discovered.append(public_device(saved))
-                        _log_hardware_event(saved, "شناسایی ZKTeco UDP", "online", str(info.get("model") or info.get("firmware") or "PyZK"))
-
-    for host, port in open_ports:
-        if port == DEFAULT_PORT:
-            if host in verified_zk or host in configured_zk_hosts:
-                continue
-            existing = _find_configured_hardware_device(
-                cfg, lambda item: item.get("host") == host and int(item.get("port", 0) or 0) == port
-                and item.get("type") == "network_candidate")
-            if existing:
-                _set_hardware_status(existing, True, "TCP باز است، اما مدل/پروتکل تأیید نشد.", {"verified": False})
-                discovered.append(public_hardware_device(existing))
-                continue
-            candidate = normalize_hardware_device({"type": "network_candidate", "host": host, "port": port,
-                                                    "name": "دستگاه شبکه‌ای " + host, "model": "پورت 4370 باز؛ PyZK تأیید نشد.", "discovered": True})
-            saved = add_or_replace_hardware_device(cfg, candidate)
-            _set_hardware_status(saved, True, "TCP باز است، اما مدل/پروتکل تأیید نشد.", {"verified": False})
-            discovered.append(public_hardware_device(saved))
-            continue
-
-        if port in (515, 9100):
-            existing = _find_configured_hardware_device(
-                cfg, lambda item: item.get("host") == host and int(item.get("port", 0) or 0) == port
-                and item.get("type") in ("thermal_printer", "label_printer", "network_printer", "network_candidate"))
-            if existing:
-                probe = probe_hardware_device(existing)
-                discovered.append(public_hardware_device(existing))
-                _log_hardware_event(existing, "بازبینی چاپگر پیکربندی‌شده", "online" if probe.get("online") else "offline",
-                                    str(probe.get("response") or probe.get("model") or probe.get("error", ""))[:180])
-                continue
-            dtype = "network_printer"
-            protocol = "lpd" if port == 515 else "auto"
-            model = "پورت LPD باز؛ صف چاپ نیازمند تنظیم جداگانه" if port == 515 else "پورت 9100 باز؛ پروتکل چاپ تأیید نشده"
-            candidate = normalize_hardware_device({"type": dtype, "host": host, "port": port, "transport": "tcp",
-                                                    "protocol": protocol, "name": "پرینتر نامشخص " + host,
-                                                    "model": model, "discovered": True})
-            saved = add_or_replace_hardware_device(cfg, candidate)
-            _set_hardware_status(saved, True, "پورت شبکه باز است؛ پروتکل/مدل چاپ تأیید نشده.",
-                                 {"verified": False, "protocol": protocol, "model": model})
-            discovered.append(public_hardware_device(saved))
-            _log_hardware_event(saved, "شناسایی پورت چاپگر", "reachable", model)
-            continue
-
-        if port == 502:
-            existing = _find_configured_hardware_device(
-                cfg, lambda item: item.get("host") == host and int(item.get("port", 0) or 0) == port
-                and item.get("type") == "modbus_gate")
-            device = existing or normalize_hardware_device({"type": "modbus_gate", "host": host, "port": port,
-                                                              "transport": "tcp", "protocol": "modbus_tcp",
-                                                              "name": "کنترلر Modbus " + host,
-                                                              "model": "Modbus/TCP candidate", "discovered": True})
-            saved = device if existing else add_or_replace_hardware_device(cfg, device)
-            try:
-                probe = _modbus_read_coils(saved)
-                _set_hardware_status(saved, True, "", {**probe, "model": saved.get("model") or "Modbus/TCP controller"})
-                saved["model"] = saved.get("model") or "Modbus/TCP controller"
-            except Exception as exc:
-                probe = {"verified": False}
-                _set_hardware_status(saved, True, str(exc)[:300], {"verified": False, "model": "پورت 502 باز؛ Read Coils تأیید نشد"})
-            discovered.append(public_hardware_device(saved))
-            _log_hardware_event(saved, "شناسایی Modbus TCP", "online" if probe.get("verified") else "candidate",
-                                str(probe.get("latency_ms", "")) + "ms")
-
-    serial_items, serial_errors = _enumerate_serial_ports()
-    for candidate in serial_items:
-        existing = _find_configured_hardware_device(
-            cfg, lambda item: item.get("serial_port") == candidate.get("serial_port")
-            and item.get("type") != "serial_candidate")
-        if existing:
-            if existing.get("type") in ("thermal_printer", "label_printer", "network_printer"):
-                probe_hardware_device(existing)
-            else:
-                _set_hardware_status(existing, True, "پورت COM/USB-Serial حاضر است؛ پروتکل دستگاه هنوز تأیید نشده.", {"verified": False})
-            discovered.append(public_hardware_device(existing))
-            continue
-        saved = add_or_replace_hardware_device(cfg, candidate)
-        _set_hardware_status(saved, True, "پورت COM/USB-Serial حاضر است؛ نوع دستگاه را با آزمون شناسایی کنید.", {"verified": False})
-        discovered.append(public_hardware_device(saved))
-
-    usb_items, usb_errors = _enumerate_usb_devices()
-    for candidate in usb_items:
-        if candidate.get("identity_ambiguous"):
-            _set_hardware_status(candidate, None, "[ambiguous] دستگاه قابل تفکیک نیست؛ یکی را قطع کنید.", {"verified": False})
-            discovered.append(public_hardware_device(candidate))
-            continue
-        vid, pid, serial_number = candidate.get("usb_vendor_id"), candidate.get("usb_product_id"), candidate.get("usb_serial", "")
-        existing = _find_configured_hardware_device(
-            cfg, lambda item: item.get("type") != "usb_candidate"
-            and item.get("usb_vendor_id") == vid and item.get("usb_product_id") == pid
-            and ((serial_number and item.get("usb_serial") == serial_number)
-                 or (candidate.get("usb_path") and item.get("usb_path") == candidate.get("usb_path"))))
-        if existing:
-            if existing.get("type") == "thermal_printer" and existing.get("protocol") in ("escpos", "auto"):
-                probe_hardware_device(existing)
-            else:
-                _set_hardware_status(existing, True, "USB VID/PID حاضر است؛ پروتکل/کاربری دستگاه نیازمند آزمون است.", {"verified": False})
-            discovered.append(public_hardware_device(existing))
-            continue
-        saved = add_or_replace_hardware_device(cfg, candidate)
-        _set_hardware_status(saved, True, "USB شناسایی شد؛ پروتکل/کاربری دستگاه نیازمند آزمون است.", {"verified": False})
-        discovered.append(public_hardware_device(saved))
-
-    unique = {item["id"]: item for item in discovered}
-    elapsed = round((time.perf_counter() - started) * 1000, 1)
-    warnings = scan_warnings + serial_errors + usb_errors
-    if not dependencies.get("pyzk", {}).get("installed"):
-        warnings.append("pyzk نصب نیست؛ ZKTeco فقط با افزودن و آزمون دستی قابل بررسی است.")
-    if not dependencies.get("pymodbus", {}).get("installed"):
-        warnings.append("pymodbus نصب نیست؛ پورت ۵۰۲ فقط به‌عنوان نامزد ثبت می‌شود و Read Coils/گیت فعال نیست.")
-    _log_hardware_event("اسکن شبکه/USB", "completed", "complete", str(len(unique)) + " دستگاه · " + str(elapsed) + "ms")
-    return {"items": list(unique.values()), "devices": _local_api_items(cfg), "ports": list(NETWORK_SCAN_PORTS),
-            "serial_ports": [public_hardware_device(item) for item in serial_items],
-            "usb_devices": [public_hardware_device(item) for item in usb_items],
-            "dependencies": dependencies, "warnings": warnings, "scan_ms": elapsed,
-            "network_scope": "up to four private IPv4 /24 networks",
-            "probe": "TCP port reachability, ZK device-info probe, Modbus Read Coils; no print/relay write"}
 
 def _os_candidate(raw: dict, ordinal: int) -> dict | None:
     kind = str(raw.get('os_kind',''))
@@ -3567,7 +3463,8 @@ def _os_candidate(raw: dict, ordinal: int) -> dict | None:
     vid = str(raw.get('vendor_id','')).lower().strip()
     pid = str(raw.get('product_id','')).lower().strip()
     base = {'name': name, 'model': name, 'discovered': True, 'usb_path':str(raw.get('path',''))[:255],
-            'usb_serial':str(raw.get('serial',''))[:120], 'pnp_instance_id':str(raw.get('instance_id',''))[:512]}
+            'usb_serial':str(raw.get('serial',''))[:120], 'pnp_instance_id':str(raw.get('instance_id',''))[:512],
+            'pnp_class':str(raw.get('pnp_class',''))[:80]}
     if kind == 'com_ports':
         base.update(type='serial_candidate',transport='serial',protocol='serial',serial_port=str(raw.get('port',''))[:255])
     elif re.fullmatch(r'[0-9a-f]{4}',vid) and re.fullmatch(r'[0-9a-f]{4}',pid):
@@ -3607,13 +3504,6 @@ def _merge_device_layers(native: list, observed: list) -> list:
             same_instance = item.get('pnp_instance_id') and os_item.get('pnp_instance_id') and str(item['pnp_instance_id']).casefold()==str(os_item['pnp_instance_id']).casefold()
             if same_serial or same_path or same_port or same_instance:
                 match=item; break
-        if match is None:
-            # Name is a weak key. Only use it for one-to-one non-USB/non-serial names.
-            name=str(os_item.get('name','')).strip().casefold()
-            options=[x for x in result if x.get('source') != 'os_probe' and name and str(x.get('name','')).strip().casefold()==name]
-            os_names=sum(1 for x in observed if str(x.get('name','')).strip().casefold()==name)
-            if len(options)==1 and os_names==1 and not os_item.get('identity_ambiguous') and not options[0].get('identity_ambiguous') and not (all(other) or all((str(options[0].get('usb_vendor_id','')),str(options[0].get('usb_product_id',''))))):
-                match=options[0]
         if match is not None:
             match['source']='bridge+os'
             status=match.get('status') or {}
@@ -3951,11 +3841,7 @@ def make_local_api_server(port: int = DEFAULT_LOCAL_API_PORT):
                 _AUTO_DISCOVERY_WAKE.set()
                 return 202, {"accepted": True, "message": "بازبینی سیستم‌عامل در پس‌زمینه درخواست شد."}
             if tail == ["discover", "probe"] and method == "POST":
-                candidate = normalize_hardware_device(body)
-                if candidate.get("type") not in ("network_candidate", "serial_candidate", "usb_candidate", "windows_candidate"):
-                    raise ValueError("Probe خودکار فقط برای candidateهای ناشناخته مجاز است.")
-                probe = probe_hardware_device(candidate)
-                return 200, {"device": public_hardware_device(candidate), "probe": probe}
+                raise BridgeAPIError(403, "ابتدا نوع دستگاه و connector را انتخاب و پیکربندی کنید.", "connector_required")
             if tail == ["capabilities"] and method == "GET":
                 return 200, {"dependencies": _available_hardware_dependencies(), "ports": list(NETWORK_SCAN_PORTS),
                              "hardware": _HARDWARE_CAPABILITIES,

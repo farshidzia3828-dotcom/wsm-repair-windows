@@ -538,7 +538,7 @@ function Install-Bridge {
     $script:VenvPython = Join-Path $script:InstallRoot '.venv\Scripts\python.exe'
     $script:BridgeScript = Join-Path $script:InstallRoot 'wsm_local_bridge.py'
     New-Item -ItemType Directory -Path $script:InstallRoot -Force | Out-Null
-    foreach ($name in @('wsm_local_bridge.py','requirements.txt','README-FA.md','install-windows.ps1')) {
+    foreach ($name in @('wsm_local_bridge.py','windows_notifications.py','requirements.txt','README-FA.md','install-windows.ps1')) {
         $source = Join-Path $script:SourceRoot $name
         $target = Join-Path $script:InstallRoot $name
         if ((Test-Path -LiteralPath $source) -and ([IO.Path]::GetFullPath($source) -ne [IO.Path]::GetFullPath($target))) {
