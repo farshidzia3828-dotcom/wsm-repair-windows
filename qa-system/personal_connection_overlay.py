@@ -18,8 +18,9 @@ PROTECTED = (HERE.parent/'source68'/'wp-store-manager').resolve()
 EXPECTED = '7048ae25216273ba2b38305ab99ffbc166a7d6bd423f46abc5788d979151a654'
 API = 'https://rointansupplement.ir/wp-json/wsm/v1/'
 SCOPE = [{'url':API}, {'url':API+'**'}, {'url':API+'handshake'}]
+CHILD_CLOSE_CAPABILITY = {'identifier':'wsm-child-close','windows':['wsm-pos-window','wsm-attendance-window'],'permissions':['core:window:allow-close']}
 AUDITED_FILES = ('wsm-app/dist/connect.html', 'wsm-app/dist/personal-connection-bundle.js',
-                 'src-tauri/Cargo.toml', 'src-tauri/capabilities/default.json', 'src-tauri/capabilities/wsm-rust-native.json', 'src-tauri/permissions/wsm-rust-native.toml', 'src-tauri/src/wsm_rust_native.rs', 'src-tauri/src/lib.rs')
+                 'src-tauri/Cargo.toml', 'src-tauri/capabilities/default.json', 'src-tauri/capabilities/wsm-rust-native.json', 'src-tauri/capabilities/wsm-child-close.json', 'src-tauri/permissions/wsm-rust-native.toml', 'src-tauri/src/wsm_rust_native.rs', 'src-tauri/src/lib.rs', 'wsm-app/dist/personal-ui-runtime-repair.js', 'wsm-app/dist/index.html')
 
 
 def replace_once(text, old, new, code='CONNECTION_SCRIPT_MISSING'):
@@ -103,6 +104,16 @@ def overlay(copy: Path, node_modules: Path, observer=None):
     cargo = replace_once(cargo, 'tauri-build = { version = "2" }', 'tauri-build = { version = "2", features = [] }', 'CARGO_ANCHOR_MISSING')
     cargo = replace_once(cargo, 'tauri = { version = "2" }', 'tauri = { version = "2", features = [] }', 'CARGO_ANCHOR_MISSING')
     observer.set_stage('O05_HTML_PATCHED')
+    ui_source = (HERE/'personal_ui_runtime_repair.js').read_text(encoding='utf-8')
+    ui_path = copy/'wsm-app/dist/personal-ui-runtime-repair.js'
+    ui_path.write_text(ui_source,encoding='utf-8',newline='\n')
+    app_index_path = copy/'wsm-app/dist/index.html'
+    app_index = app_index_path.read_text(encoding='utf-8')
+    ui_tag = '  <script src="./personal-ui-runtime-repair.js"></script>\n'
+    head, anchor, tail = app_index.rpartition('</body>')
+    if not anchor or 'personal-ui-runtime-repair.js' in app_index: raise ValueError('UI_REPAIR_ANCHOR_MISSING')
+    app_index = head + ui_tag + anchor + tail
+    app_index_path.write_text(app_index,encoding='utf-8',newline='\n')
     path = copy/'wsm-app/dist/connect.html'
     original = path.read_text(encoding='utf-8')
     html = replace_once(original, '  <script>\n    (function () {',
@@ -376,7 +387,7 @@ def overlay(copy: Path, node_modules: Path, observer=None):
     config = json.loads(config_path.read_text(encoding='utf-8-sig'))
     config['app']['security']['csp'] = replace_once(config['app']['security']['csp'],old_hash,old_hash+' '+new_hash, 'CSP_HASH_MISSING')
     if config['app']['security'].get('capabilities') != ['default']: raise ValueError('CAPABILITY_BASELINE_MISMATCH')
-    config['app']['security']['capabilities'].append('wsm-rust-native')
+    config['app']['security']['capabilities'].extend(['wsm-rust-native','wsm-child-close'])
     plugins = config.setdefault('plugins',{})
     if not isinstance(plugins,dict) or 'http' in plugins: raise ValueError('CARGO_PLUGIN_CONFIG_MISMATCH')
     plugins['http'] = {'scopeRedirects':True}
@@ -398,6 +409,7 @@ def overlay(copy: Path, node_modules: Path, observer=None):
     observer.set_stage('O10_PERMISSIONS_WRITTEN')
     custom = {'identifier':'wsm-rust-native','windows':['main'],'permissions':['allow-wsm-diagnostic-public-get','allow-wsm-diagnostic-handshake-post']}
     (copy/'src-tauri/capabilities/wsm-rust-native.json').write_text(json.dumps(custom,ensure_ascii=False,indent=2)+'\n',encoding='utf-8', newline='\n')
+    (copy/'src-tauri/capabilities/wsm-child-close.json').write_text(json.dumps(CHILD_CLOSE_CAPABILITY,ensure_ascii=False,indent=2)+'\n',encoding='utf-8', newline='\n')
     permissions = copy/'src-tauri/permissions/wsm-rust-native.toml'
     permissions.parent.mkdir(parents=True,exist_ok=True)
     permissions.write_text('[[permission]]\nidentifier = "allow-wsm-diagnostic-public-get"\ncommands.allow = ["wsm_diagnostic_public_get"]\n\n[[permission]]\nidentifier = "allow-wsm-diagnostic-handshake-post"\ncommands.allow = ["wsm_diagnostic_handshake_post"]\n',encoding='utf-8', newline='\n')
@@ -457,11 +469,12 @@ def verify_experimental_overlay(copy: Path, expected_hashes=None):
     if csp != replace_once(original,old_digest,old_digest+' '+digest, 'CSP_HASH_MISSING'): raise ValueError('CSP_CHANGED_UNEXPECTEDLY')
     if config.get('plugins',{}).get('http') != {'scopeRedirects':True}: raise ValueError('REDIRECT_SCOPE_DISABLED')
     if json.loads((copy/'src-tauri/capabilities/wsm-rust-native.json').read_text()) != {'identifier':'wsm-rust-native','windows':['main'],'permissions':['allow-wsm-diagnostic-public-get','allow-wsm-diagnostic-handshake-post']}: raise ValueError('NATIVE_CAPABILITY_MISMATCH')
+    if json.loads((copy/'src-tauri/capabilities/wsm-child-close.json').read_text(encoding='utf-8')) != CHILD_CLOSE_CAPABILITY: raise ValueError('CAPABILITY_BASELINE_MISMATCH')
     cap = json.loads((copy/'src-tauri/capabilities/default.json').read_text(encoding='utf-8-sig'))
     baseline = json.loads((PROTECTED/'src-tauri/capabilities/default.json').read_text(encoding='utf-8'))
     for p in baseline['permissions']:
         if isinstance(p,dict) and p.get('identifier') == 'http:default': p['allow'] = SCOPE
-    if cap != baseline or config['app']['security'].get('capabilities') != ['default','wsm-rust-native']: raise ValueError('CAPABILITY_BASELINE_MISMATCH')
+    if cap != baseline or config['app']['security'].get('capabilities') != ['default','wsm-rust-native','wsm-child-close']: raise ValueError('CAPABILITY_BASELINE_MISMATCH')
     cargo = tomllib.loads((copy/'src-tauri/Cargo.toml').read_text(encoding='utf-8'))
     if cargo['dependencies']['tauri-plugin-http'] != {'version':'=2.10.0','default-features':False,'features':['rustls-tls-native-roots','http2','charset','system-proxy']}: raise ValueError('CARGO_PLUGIN_CONFIG_MISMATCH')
     if 'reqwest' in cargo['dependencies']: raise ValueError('CARGO_PLUGIN_CONFIG_MISMATCH')
@@ -663,6 +676,13 @@ def audit_experimental_overlay(copy: Path, expected_hashes):
         original = (PROTECTED/'wsm-app/dist/connect.html').read_text(encoding='utf-8')
         return re.findall(pattern,text(page_name),re.I) == re.findall(pattern,original,re.I)
     check('connection_page_no_new_bridge',page_name,page_bridges_unchanged)
+    check('personal_ui_repair_asset','wsm-app/dist/personal-ui-runtime-repair.js',
+          lambda: all(x in text('wsm-app/dist/personal-ui-runtime-repair.js') for x in
+                      ('wsm-personal-desktop-layout-v1','grid-template-columns:minmax(0,1fr)','wsm-personal-window-close','currentNativeWindow')))
+    check('personal_ui_repair_wired','wsm-app/dist/index.html',
+          lambda: text('wsm-app/dist/index.html').count('<script src="./personal-ui-runtime-repair.js"></script>') == 1)
+    check('child_window_close_permission','src-tauri/capabilities/wsm-child-close.json',
+          lambda: parse('src-tauri/capabilities/wsm-child-close.json') == CHILD_CLOSE_CAPABILITY and 'core:window:allow-close' not in parse('src-tauri/capabilities/default.json')['permissions'])
     check('plugin_registration','src-tauri/src/lib.rs',plugin)
     check('capability_scope','src-tauri/capabilities/default.json',capability)
     check('production_csp','src-tauri/tauri.conf.json',config)

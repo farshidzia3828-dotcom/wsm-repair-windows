@@ -45,10 +45,30 @@ class OverlayTests(unittest.TestCase):
         self.assertIn('default',config['app']['security']['capabilities'])
         self.assertEqual(capability['identifier'],'default')
         self.assertIn('main',capability['windows'])
+        child=json.loads((self.copy/'src-tauri/capabilities/wsm-child-close.json').read_text(encoding='utf8'))
+        self.assertEqual(child,target.CHILD_CLOSE_CAPABILITY)
+        self.assertIn('wsm-child-close',config['app']['security']['capabilities'])
+        self.assertNotIn('main',child['windows'])
+        self.assertNotIn('core:window:allow-close',capability['permissions'])
         rules=[p for p in capability['permissions'] if isinstance(p,dict) and p.get('identifier')=='http:default']
         self.assertEqual(rules,[{'identifier':'http:default','allow':target.SCOPE}])
         self.assertEqual([x['url'] for x in target.SCOPE],[target.API,target.API+'**',target.API+'handshake'])
         self.assertTrue(all(x['url'].startswith('https://rointansupplement.ir/wp-json/wsm/v1/') for x in target.SCOPE))
+
+    def test_close_permission_is_child_scoped_and_tamper_fails(self):
+        with tempfile.TemporaryDirectory(prefix='wsm-close-cap-') as folder:
+            copy=Path(folder)/'copy';shutil.copytree(self.copy,copy)
+            path=copy/'src-tauri/capabilities/wsm-child-close.json'
+            original=json.loads(path.read_text(encoding='utf8'))
+            for field,value in (('windows',['main','wsm-pos-window','wsm-attendance-window']),
+                                ('permissions',['core:window:allow-close','core:window:allow-destroy'])):
+                changed=dict(original);changed[field]=value
+                path.write_text(json.dumps(changed),encoding='utf8')
+                with self.assertRaises(ValueError):target.verify_experimental_overlay(copy)
+            path.write_text(json.dumps(original),encoding='utf8')
+            default=copy/'src-tauri/capabilities/default.json';cap=json.loads(default.read_text(encoding='utf8'))
+            cap['permissions'].append('core:window:allow-close');default.write_text(json.dumps(cap),encoding='utf8')
+            with self.assertRaises(ValueError):target.verify_experimental_overlay(copy)
 
     def test_redacted_capability_audit_fails_for_external_scope(self):
         report=build_engine.connection_capability_audit(self.copy)
@@ -96,8 +116,14 @@ class OverlayTests(unittest.TestCase):
 
     def test_original_application_files_are_unchanged(self):
         dist = Path('wsm-app/dist')
-        for name in ('index.html','desktop.html','sw.js','diagnostics.js','variable-products.js','assets/index-CGULLPG5.js'):
+        for name in ('desktop.html','sw.js','diagnostics.js','variable-products.js','assets/index-CGULLPG5.js'):
             self.assertEqual((self.copy/dist/name).read_bytes(),(target.PROTECTED/dist/name).read_bytes(),name)
+        original=(target.PROTECTED/dist/'index.html').read_text(encoding='utf-8')
+        repaired=(self.copy/dist/'index.html').read_text(encoding='utf-8')
+        tag='  <script src="./personal-ui-runtime-repair.js"></script>\n'
+        self.assertEqual(repaired.count(tag),1)
+        self.assertEqual(repaired.replace(tag,''),original)
+        self.assertTrue((self.copy/dist/'personal-ui-runtime-repair.js').is_file())
 
     def test_architecture_source_audit(self):
         words = ['Work'+'er','Shared'+'Work'+'er','Message'+'Channel','post'+'Message','que'+'ue','ret'+'ry']
