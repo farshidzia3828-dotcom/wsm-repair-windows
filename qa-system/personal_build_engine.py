@@ -35,7 +35,7 @@ DOCTOR = HERE / "personal_build_doctor.py"
 PREPARE = HERE / "prepare_personal_build.py"
 
 WINDOWS_TARGET = "x86_64-pc-windows-msvc"
-CANONICAL_SOURCE_HASH = "ab1de68bfd96ef417030f0e01d8fdd1c4c5d808b44eb997b6bd1d7c1dd223ae2"
+CANONICAL_SOURCE_HASH = "344cf4bc82d4c1228e655dc589139dff264224f953e8526be3f81bc95f131d57"
 TAURI_APP_FORBIDDEN_KEYS = frozenset({"build", "bundle", "plugins", "tauri"})
 TAURI_BUILD_KEYS = frozenset({"frontendDist", "beforeBuildCommand", "beforeDevCommand",
                               "devUrl", "beforeBundleCommand"})

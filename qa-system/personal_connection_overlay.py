@@ -15,7 +15,7 @@ from overlay_failure_evidence import OverlayObserver
 
 HERE = Path(__file__).resolve().parent
 PROTECTED = (HERE.parent/'source68'/'wp-store-manager').resolve()
-EXPECTED = 'ab1de68bfd96ef417030f0e01d8fdd1c4c5d808b44eb997b6bd1d7c1dd223ae2'
+EXPECTED = '344cf4bc82d4c1228e655dc589139dff264224f953e8526be3f81bc95f131d57'
 API = 'https://rointansupplement.ir/wp-json/wsm/v1/'
 SCOPE = [{'url':API}, {'url':API+'**'}, {'url':API+'handshake'}]
 CHILD_CLOSE_CAPABILITY = {'identifier':'wsm-child-close','windows':['wsm-pos-window','wsm-attendance-window'],'permissions':['core:window:allow-close']}

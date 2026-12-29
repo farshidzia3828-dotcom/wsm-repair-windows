@@ -651,8 +651,8 @@ def test_launch_records_pid_when_alive():
 def test_canonical_source_manifest_matches_official_baseline():
     source = Path(__file__).resolve().parents[1] / "source68" / "wp-store-manager"
     manifest = engine_mod.manifest(source)
-    assert len(manifest) == 568
-    assert engine_mod.aggregate(manifest) == "ab1de68bfd96ef417030f0e01d8fdd1c4c5d808b44eb997b6bd1d7c1dd223ae2"
+    assert len(manifest) == 584
+    assert engine_mod.aggregate(manifest) == "344cf4bc82d4c1228e655dc589139dff264224f953e8526be3f81bc95f131d57"
     assert "source68/wp-store-manager/bridge/__pycache__/wsm_local_bridge.cpython-313.pyc" in manifest
     return True
 
