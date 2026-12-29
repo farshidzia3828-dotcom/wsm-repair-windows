@@ -60,7 +60,8 @@ jobs:
           if ! php -m | grep -q '^mysqli$'; then echo "::error::PHP mysqli extension missing"; exit 1; fi
           work="$RUNNER_TEMP/wsm-native"
           mkdir -p "$work/db" "$work/results"
-          if ! mysqld --no-defaults --initialize-insecure --datadir="$work/db" > "$work/init.log" 2>&1; then
+          cp "$(command -v mysqld)" "$work/mysqld"
+          if ! "$work/mysqld" --no-defaults --basedir=/usr --lc-messages-dir=/usr/share/mysql --initialize-insecure --datadir="$work/db" > "$work/init.log" 2>&1; then
             echo "::error::MySQL initialization failed; version follows without configuration details"
             echo "::notice::$(mysqld --version)"
             python - "$work/init.log" <<'PYCODE'
@@ -72,7 +73,7 @@ jobs:
           PYCODE
             exit 1
           fi
-          mysqld --no-defaults --datadir="$work/db" --socket="$work/mysql.sock" --pid-file="$work/mysql.pid" --skip-networking --log-error="$work/mysql.log" > /dev/null 2>&1 &
+          "$work/mysqld" --no-defaults --basedir=/usr --lc-messages-dir=/usr/share/mysql --datadir="$work/db" --socket="$work/mysql.sock" --pid-file="$work/mysql.pid" --skip-networking --log-error="$work/mysql.log" > /dev/null 2>&1 &
           mysql_pid=$!
           trap 'kill "$mysql_pid" 2>/dev/null || true' EXIT
           for attempt in $(seq 1 60); do
