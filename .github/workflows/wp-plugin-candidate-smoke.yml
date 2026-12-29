@@ -1,0 +1,48 @@
+name: WordPress plugin candidate smoke (non-release)
+on:
+  push:
+    branches: [arena/d2e7a341-wsm-repair-windows]
+    paths:
+      - .github/workflows/wp-plugin-candidate-smoke.yml
+      - qa-system/wp_plugin_candidate_smoke.py
+      - qa-system/wp_plugin_smoke.php
+      - qa-system/test_wp_plugin_candidate_smoke.py
+      - source68/wp-store-manager/**
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-wordpress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Prepare isolated test dependencies
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/wsm-wp-test"
+          npm install --prefix "$RUNNER_TEMP/wsm-wp-test" --no-audit --no-fund --ignore-scripts @wp-playground/cli@3.1.73 > /dev/null
+          git clone --quiet --depth 1 --branch 6.8.9 https://github.com/WordPress/WordPress.git "$RUNNER_TEMP/wordpress"
+          test "$(git -C "$RUNNER_TEMP/wordpress" rev-parse HEAD)" = f174486d8d322768243160a663c1309a6a97ba67
+          gh release download 9.9.5 -R woocommerce/woocommerce -p woocommerce.zip -D "$RUNNER_TEMP/wsm-wp-test"
+          echo 'c93cdb59a5f3ebab79950cb12a1057d70eea80af16c8b53763186c6239b6dbee  woocommerce.zip' | (cd "$RUNNER_TEMP/wsm-wp-test" && sha256sum -c -)
+      - name: Candidate archive and isolated WordPress tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PYTHONDONTWRITEBYTECODE=1
+          python -m unittest discover -s qa-system -p 'test_wp_plugin_candidate_smoke.py'
+          python qa-system/wp_plugin_candidate_smoke.py --wordpress "$RUNNER_TEMP/wordpress" --playground-cli "$RUNNER_TEMP/wsm-wp-test/node_modules/@wp-playground/cli/wp-playground.js" --woocommerce-zip "$RUNNER_TEMP/wsm-wp-test/woocommerce.zip" > "$RUNNER_TEMP/wsm-smoke-report.json" || result=$?
+          if [ -f "$RUNNER_TEMP/wsm-smoke-report.json" ]; then
+            echo '### Isolated WordPress candidate smoke (not a release)' >> "$GITHUB_STEP_SUMMARY"
+            echo '```json' >> "$GITHUB_STEP_SUMMARY"
+            cat "$RUNNER_TEMP/wsm-smoke-report.json" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "${result:-0}"
