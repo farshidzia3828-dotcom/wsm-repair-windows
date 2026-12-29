@@ -10,6 +10,7 @@ on:
       - qa-system/wp_woo_regression.php
       - qa-system/wp_auth_regression.php
       - qa-system/wp_upgrade_regression.php
+      - qa-system/wp_attendance_regression.php
       - qa-system/test_wp_plugin_candidate_smoke.py
       - source68/wp-store-manager/**
   workflow_dispatch:
@@ -196,3 +197,19 @@ jobs:
           fi
           echo '### Authentication after same-version replacement' >> "$GITHUB_STEP_SUMMARY"
           cat "$WSM_AUTH_REPORT" >> "$GITHUB_STEP_SUMMARY"
+          echo >> "$GITHUB_STEP_SUMMARY"
+          export WSM_ATTENDANCE_REPORT="$work/results/attendance-regression.json"
+          if ! php -d display_errors=0 -d log_errors=0 qa-system/wp_attendance_regression.php > /dev/null 2>&1; then
+            echo '::error::Isolated attendance or unconfigured-SMS regression failed'
+            if [ -f "$WSM_ATTENDANCE_REPORT" ]; then
+              cat "$WSM_ATTENDANCE_REPORT" >> "$GITHUB_STEP_SUMMARY"
+              python - "$WSM_ATTENDANCE_REPORT" <<'PYCODE'
+          import json, sys
+          for name, passed in json.load(open(sys.argv[1])).get('checks', {}).items():
+              if passed is False: print('::error::Attendance check failed: ' + name)
+          PYCODE
+            fi
+            exit 1
+          fi
+          echo '### Isolated attendance and unconfigured SMS checks' >> "$GITHUB_STEP_SUMMARY"
+          cat "$WSM_ATTENDANCE_REPORT" >> "$GITHUB_STEP_SUMMARY"
