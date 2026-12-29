@@ -9,6 +9,12 @@ require $root . '/wp-load.php';
 require_once ABSPATH . 'wp-admin/includes/plugin.php';
 wp_set_current_user(1);
 $mode = $argv[1] ?? '';
+register_shutdown_function(function () use ($mode) {
+    $error = error_get_last();
+    if ($error && in_array($error['type'], array(E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR), true)) {
+        file_put_contents(getenv('WSM_UPGRADE_REPORT'), json_encode(array('phase' => $mode, 'fatal_file' => basename($error['file']), 'fatal_line' => $error['line'], 'fatal_type' => $error['type'])));
+    }
+});
 $plugin = 'wp-store-manager/wp-store-manager.php';
 $checks = array();
 if ($mode === 'before') {

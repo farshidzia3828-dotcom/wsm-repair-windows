@@ -169,7 +169,19 @@ jobs:
             rm -f "$WSM_UPGRADE_REPORT"
             if ! php -d display_errors=0 -d log_errors=0 qa-system/wp_upgrade_regression.php "$phase" > /dev/null 2>&1; then
               echo "::error::Same-version ZIP replacement regression failed: $phase"
-              if [ -f "$WSM_UPGRADE_REPORT" ]; then cat "$WSM_UPGRADE_REPORT" >> "$GITHUB_STEP_SUMMARY"; fi
+              if [ -f "$WSM_UPGRADE_REPORT" ]; then
+                cat "$WSM_UPGRADE_REPORT" >> "$GITHUB_STEP_SUMMARY"
+                python - "$WSM_UPGRADE_REPORT" <<'PYCODE'
+          import json, sys
+          report = json.load(open(sys.argv[1]))
+          for key, value in report.items():
+              if (key.startswith('fatal_') and isinstance(value, (str, int))) or (key == 'checks' and isinstance(value, dict)):
+                  if key == 'checks':
+                      for name, passed in value.items():
+                          if passed is False: print('::error::Upgrade check failed: ' + name)
+                  else: print('::error::Upgrade diagnostic ' + key + ': ' + str(value))
+          PYCODE
+              fi
               exit 1
             fi
             echo "### Same-version previous snapshot ZIP replacement: $phase" >> "$GITHUB_STEP_SUMMARY"
