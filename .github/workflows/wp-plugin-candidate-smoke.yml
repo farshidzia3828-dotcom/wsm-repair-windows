@@ -62,10 +62,11 @@ jobs:
           mkdir -p "$work/db" "$work/results"
           if ! mysqld --no-defaults --initialize-insecure --datadir="$work/db" > "$work/init.log" 2>&1; then
             echo "::error::MySQL initialization failed; version follows without configuration details"
-            mysqld --version
+            echo "::notice::$(mysqld --version)"
             python - "$work/init.log" <<'PYCODE'
-          import sys
+          import sys, re
           text=open(sys.argv[1],errors='replace').read().lower()
+          for code in sorted(set(re.findall(r'\[my-\d+\]', text))): print('::error::MySQL diagnostic code: '+code)
           for term in ('unknown variable', 'permission denied', 'run mysqld as root', 'cannot find', 'failed to find', 'cannot be used for --initialize', 'error while loading shared libraries', 'could not open', 'no such file', 'data directory has files', 'failed to set datadir'):
               if term in text: print('::error::MySQL diagnostic category: '+term)
           PYCODE
