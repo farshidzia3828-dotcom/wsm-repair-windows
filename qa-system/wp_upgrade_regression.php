@@ -34,6 +34,7 @@ if ($mode === 'before') {
     $checks['product_created'] = (bool) $product_id;
     $checks['member_created'] = $inserted === 1 && $member_id > 0;
 } elseif ($mode === 'replace') {
+    require_once ABSPATH . 'wp-admin/includes/admin.php';
     require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
     require_once ABSPATH . 'wp-admin/includes/class-plugin-upgrader.php';
     require_once ABSPATH . 'wp-admin/includes/class-automatic-upgrader-skin.php';
