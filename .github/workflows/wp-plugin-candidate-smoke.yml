@@ -9,6 +9,7 @@ on:
       - qa-system/wp_mysql_smoke_setup.php
       - qa-system/wp_woo_regression.php
       - qa-system/wp_auth_regression.php
+      - qa-system/wp_upgrade_regression.php
       - qa-system/test_wp_plugin_candidate_smoke.py
       - source68/wp-store-manager/**
   workflow_dispatch:
@@ -139,4 +140,47 @@ jobs:
             exit 1
           fi
           echo '### Isolated staff authentication regression' >> "$GITHUB_STEP_SUMMARY"
+          cat "$WSM_AUTH_REPORT" >> "$GITHUB_STEP_SUMMARY"
+          echo >> "$GITHUB_STEP_SUMMARY"
+          # af253a9 is the branch's pre-bridge 2.3.0.184 source snapshot. This is
+          # a same-version uploaded-ZIP replacement test, not proof of older-version migrations.
+          git fetch --quiet --no-tags --depth=1 origin af253a9bc47e65d5d66e08745586d8d5a0d8f9e4
+          git diff --quiet af253a9bc47e65d5d66e08745586d8d5a0d8f9e4 HEAD -- source68/wp-store-manager/includes/class-auth.php source68/wp-store-manager/includes/class-club-operations.php source68/wp-store-manager/includes/class-sms.php source68/wp-store-manager/includes/class-club.php source68/wp-store-manager/PROTECTED-FLOWS.json
+          mkdir -p "$work/previous-tree"
+          git archive af253a9bc47e65d5d66e08745586d8d5a0d8f9e4 source68/wp-store-manager | tar -x -C "$work/previous-tree"
+          cp -a "$RUNNER_TEMP/wordpress" "$work/previous-site"
+          rm -rf "$work/previous-site/.git"
+          touch "$work/previous-site/.wsm-isolated-test-site"
+          cp "$work/wordpress/wp-config.php" "$work/previous-site/wp-config.php"
+          python - "$work/previous-site/wp-config.php" <<'PYCODE'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          text = p.read_text()
+          assert text.count("$table_prefix = 'wp_';") == 1
+          p.write_text(text.replace("$table_prefix = 'wp_';", "$table_prefix = 'wsm_prev_';"))
+          PYCODE
+          cp -a "$work/previous-tree/source68/wp-store-manager" "$work/previous-site/wp-content/plugins/wp-store-manager"
+          unzip -q "$RUNNER_TEMP/wsm-wp-test/woocommerce.zip" -d "$work/previous-site/wp-content/plugins"
+          export WSM_WORDPRESS_ROOT="$work/previous-site" WSM_CANDIDATE_ZIP="$work/candidate.zip" WSM_UPGRADE_REPORT="$work/results/upgrade-regression.json"
+          for phase in install activate-woo activate-wsm; do
+            if ! php -d display_errors=0 -d log_errors=0 qa-system/wp_mysql_smoke_setup.php "$phase" > /dev/null 2>&1; then echo "::error::Previous-snapshot setup failed: $phase"; exit 1; fi
+          done
+          for phase in before replace after; do
+            rm -f "$WSM_UPGRADE_REPORT"
+            if ! php -d display_errors=0 -d log_errors=0 qa-system/wp_upgrade_regression.php "$phase" > /dev/null 2>&1; then
+              echo "::error::Same-version ZIP replacement regression failed: $phase"
+              if [ -f "$WSM_UPGRADE_REPORT" ]; then cat "$WSM_UPGRADE_REPORT" >> "$GITHUB_STEP_SUMMARY"; fi
+              exit 1
+            fi
+            echo "### Same-version previous snapshot ZIP replacement: $phase" >> "$GITHUB_STEP_SUMMARY"
+            cat "$WSM_UPGRADE_REPORT" >> "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
+          done
+          # Repeat the native auth lifecycle against the replaced package.
+          if ! php -d display_errors=0 -d log_errors=0 qa-system/wp_auth_regression.php > /dev/null 2>&1; then
+            echo '::error::Authentication failed after same-version ZIP replacement'
+            if [ -f "$WSM_AUTH_REPORT" ]; then cat "$WSM_AUTH_REPORT" >> "$GITHUB_STEP_SUMMARY"; fi
+            exit 1
+          fi
+          echo '### Authentication after same-version replacement' >> "$GITHUB_STEP_SUMMARY"
           cat "$WSM_AUTH_REPORT" >> "$GITHUB_STEP_SUMMARY"
