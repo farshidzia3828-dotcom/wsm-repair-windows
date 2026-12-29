@@ -1,7 +1,8 @@
 <?php
 // Executed only inside a disposable WordPress Playground site, never a live site.
 $_SERVER['REQUEST_URI'] = '/wp-json/wsm/v1/app-init';
-require '/wordpress/wp-load.php';
+$wordpress_root = getenv('WSM_WORDPRESS_ROOT') ?: '/wordpress';
+require $wordpress_root . '/wp-load.php';
 require_once ABSPATH . 'wp-admin/includes/plugin.php';
 wp_set_current_user(0);
 $plugin = 'wp-store-manager/wp-store-manager.php';
@@ -37,5 +38,6 @@ foreach (array('/wsm/v1/app-init', '/wsm/v1/products', '/wsm/v1/club/users', '/w
     $checks['anonymous_' . basename($route)] = $with_woo ? in_array($status, array(401, 403), true) : $missing_woo;
 }
 $report = array('wordpress' => get_bloginfo('version'), 'php' => PHP_VERSION, 'woocommerce_tested' => $with_woo, 'checks' => $checks, 'anonymous_statuses' => $statuses);
-file_put_contents('/results/smoke.json', json_encode($report));
+$report_path = getenv('WSM_SMOKE_REPORT') ?: '/results/smoke.json';
+file_put_contents($report_path, json_encode($report));
 if (in_array(false, $checks, true)) { throw new Exception('Isolated plugin smoke checks failed; see boolean report.'); }
