@@ -11,6 +11,7 @@ on:
       - qa-system/wp_auth_regression.php
       - qa-system/wp_upgrade_regression.php
       - qa-system/wp_attendance_regression.php
+      - qa-system/wp_sms_otp_regression.php
       - qa-system/test_wp_plugin_candidate_smoke.py
       - source68/wp-store-manager/**
   workflow_dispatch:
@@ -213,3 +214,20 @@ jobs:
           fi
           echo '### Isolated attendance and unconfigured SMS checks' >> "$GITHUB_STEP_SUMMARY"
           cat "$WSM_ATTENDANCE_REPORT" >> "$GITHUB_STEP_SUMMARY"
+          echo >> "$GITHUB_STEP_SUMMARY"
+          export WSM_SMS_REPORT="$work/results/sms-regression.json"
+          if ! php -d display_errors=0 -d log_errors=0 qa-system/wp_sms_otp_regression.php > /dev/null 2>&1; then
+            echo '::error::Isolated mocked SMS OTP regression failed'
+            if [ -f "$WSM_SMS_REPORT" ]; then
+              cat "$WSM_SMS_REPORT" >> "$GITHUB_STEP_SUMMARY"
+              python - "$WSM_SMS_REPORT" <<'PYCODE'
+          import json, sys
+          report = json.load(open(sys.argv[1]))
+          for name, passed in report.get('checks', {}).items():
+              if passed is False: print('::error::Mock SMS check failed: ' + name)
+          PYCODE
+            fi
+            exit 1
+          fi
+          echo '### Staff and athlete OTP with mocked SMS transport; no message was sent' >> "$GITHUB_STEP_SUMMARY"
+          cat "$WSM_SMS_REPORT" >> "$GITHUB_STEP_SUMMARY"
