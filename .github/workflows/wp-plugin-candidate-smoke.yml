@@ -40,14 +40,17 @@ jobs:
           set -euo pipefail
           export PYTHONDONTWRITEBYTECODE=1
           python -m unittest discover -s qa-system -p 'test_wp_plugin_candidate_smoke.py'
-          python qa-system/wp_plugin_candidate_smoke.py --wordpress "$RUNNER_TEMP/wordpress" --playground-cli "$RUNNER_TEMP/wsm-wp-test/node_modules/@wp-playground/cli/wp-playground.js" --woocommerce-zip "$RUNNER_TEMP/wsm-wp-test/woocommerce.zip" > "$RUNNER_TEMP/wsm-smoke-report.json" || result=$?
-          if [ -f "$RUNNER_TEMP/wsm-smoke-report.json" ]; then
-            echo '### Isolated WordPress candidate smoke (not a release)' >> "$GITHUB_STEP_SUMMARY"
-            echo '```json' >> "$GITHUB_STEP_SUMMARY"
-            cat "$RUNNER_TEMP/wsm-smoke-report.json" >> "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-          fi
-          exit "${result:-0}"
+          for version in 7.4 8.1 8.3 8.4; do
+            result=0
+            python qa-system/wp_plugin_candidate_smoke.py --wordpress "$RUNNER_TEMP/wordpress" --playground-cli "$RUNNER_TEMP/wsm-wp-test/node_modules/@wp-playground/cli/wp-playground.js" --woocommerce-zip "$RUNNER_TEMP/wsm-wp-test/woocommerce.zip" --php "$version" > "$RUNNER_TEMP/wsm-smoke-report.json" || result=$?
+            echo "### Isolated WordPress candidate smoke: PHP $version (not a release)" >> "$GITHUB_STEP_SUMMARY"
+            if [ -f "$RUNNER_TEMP/wsm-smoke-report.json" ]; then
+              echo '```json' >> "$GITHUB_STEP_SUMMARY"
+              cat "$RUNNER_TEMP/wsm-smoke-report.json" >> "$GITHUB_STEP_SUMMARY"
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+            fi
+            if [ "$result" -ne 0 ]; then echo "::error::Playground smoke failed on PHP $version"; exit "$result"; fi
+          done
       - name: Test native PHP and isolated MySQL installation
         shell: bash
         run: |
