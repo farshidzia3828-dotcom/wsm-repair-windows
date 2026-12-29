@@ -86,7 +86,7 @@ def overlay(copy: Path, node_modules: Path, observer=None):
     if any(p.is_symlink() for p in copy.rglob('*')): raise ValueError('SYMLINK_FORBIDDEN')
     observer.set_stage('O01_SOURCE_CANONICAL')
     before = prep.manifest(copy)
-    if len(before) != 568 or prep.aggregate(before) != EXPECTED: raise ValueError('NONCANONICAL_COPY')
+    if len(before) != 584 or prep.aggregate(before) != EXPECTED: raise ValueError('NONCANONICAL_COPY')
     observer.set_stage('O02_DEPENDENCIES_VALIDATED')
     versions = tuple(json.loads((node_modules/p/'package.json').read_text(encoding='utf-8-sig'))['version']
                      for p in ('@tauri-apps/plugin-http', '@tauri-apps/api', 'esbuild'))
@@ -621,7 +621,7 @@ def audit_experimental_overlay(copy: Path, expected_hashes):
                 and current.get('bundle',{}).get('resources') == baseline.get('bundle',{}).get('resources'))
     def source():
         current = prep.manifest(PROTECTED)
-        return len(current) == 568 and prep.aggregate(current) == EXPECTED
+        return len(current) == 584 and prep.aggregate(current) == EXPECTED
     check('audited_file_integrity','overlay manifest',hashes)
     # Report every audited input separately so a build-time change can be
     # diagnosed without weakening the comparison or exposing file contents.
