@@ -7,6 +7,7 @@ on:
       - qa-system/wp_plugin_candidate_smoke.py
       - qa-system/wp_plugin_smoke.php
       - qa-system/wp_mysql_smoke_setup.php
+      - qa-system/wp_woo_regression.php
       - qa-system/test_wp_plugin_candidate_smoke.py
       - source68/wp-store-manager/**
   workflow_dispatch:
@@ -114,3 +115,14 @@ jobs:
           fi
           echo '### Native PHP + MySQL isolated candidate smoke (not a release)' >> "$GITHUB_STEP_SUMMARY"
           cat "$WSM_SMOKE_REPORT" >> "$GITHUB_STEP_SUMMARY"
+          export WSM_WOO_REPORT="$work/results/woo-regression.json"
+          for phase in create deactivate reactivate verify; do
+            if ! php -d display_errors=0 -d log_errors=0 qa-system/wp_woo_regression.php "$phase" > /dev/null 2>&1; then
+              echo "::error::Isolated WooCommerce regression failed: $phase"
+              if [ -f "$WSM_WOO_REPORT" ]; then cat "$WSM_WOO_REPORT" >> "$GITHUB_STEP_SUMMARY"; fi
+              exit 1
+            fi
+            echo "### WooCommerce isolated regression: $phase" >> "$GITHUB_STEP_SUMMARY"
+            cat "$WSM_WOO_REPORT" >> "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
+          done
