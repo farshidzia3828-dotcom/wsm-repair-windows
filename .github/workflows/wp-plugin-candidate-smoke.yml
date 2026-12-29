@@ -51,10 +51,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          trap 'echo "::error::Isolated MySQL setup failed at script line $LINENO"' ERR
           umask 077
           export PYTHONDONTWRITEBYTECODE=1
-          command -v php mysqld mysql mysqladmin unzip > /dev/null
-          php -m | grep -q '^mysqli$'
+          for tool in php mysqld mysql mysqladmin unzip; do
+            if ! command -v "$tool" > /dev/null; then echo "::error::Missing required tool: $tool"; exit 1; fi
+          done
+          if ! php -m | grep -q '^mysqli$'; then echo "::error::PHP mysqli extension missing"; exit 1; fi
           work="$RUNNER_TEMP/wsm-native"
           mkdir -p "$work/db" "$work/results"
           mysqld --no-defaults --initialize-insecure --datadir="$work/db" > /dev/null 2>&1
