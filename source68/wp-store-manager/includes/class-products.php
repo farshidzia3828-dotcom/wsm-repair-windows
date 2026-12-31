@@ -159,7 +159,7 @@ class WSM_Products {
             'barcode'           => self::barcode($p),
             'sales_channel'     => self::sales_channel($p),
             'status'            => $p->get_status(),
-            'price'             => (string) $p->get_regular_price(),
+            'price'             => (string) $p->get_price(),
             'sale_price'        => (string) $p->get_sale_price(),
             'purchase_cost'     => self::purchase_cost($p),
             'price_display'     => wsm_fa_money($p->get_price() !== '' ? $p->get_price() : 0),

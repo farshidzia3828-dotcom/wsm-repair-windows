@@ -211,6 +211,16 @@ class WSM_Rest_API {
         self::route('/club/payroll', 'POST', 'club_payroll_create');
         self::route('/club/payroll/accounts', 'GET', 'club_payroll_accounts');
         self::route('/club/payroll/(?P<id>\d+)/paid', 'POST', 'club_payroll_paid');
+        // کارمندان، حضور با اثر انگشت و حقوق ماهانه (ماژول افزودنی)
+        self::route('/staff-payroll/overview', 'GET', 'staff_payroll_overview');
+        self::route('/staff-payroll/employees', 'POST', 'staff_payroll_employee_save');
+        self::route('/staff-payroll/employees/(?P<id>\d+)', 'DELETE', 'staff_payroll_employee_delete');
+        self::route('/staff-payroll/attendance', 'POST', 'staff_payroll_punch');
+        self::route('/staff-payroll/attendance/(?P<id>\d+)', 'DELETE', 'staff_payroll_punch_delete');
+        self::route('/staff-payroll/rules', 'PUT', 'staff_payroll_rules_save');
+        self::route('/staff-payroll/calculate', 'POST', 'staff_payroll_calculate');
+        self::route('/staff-payroll/finalize', 'POST', 'staff_payroll_finalize');
+        self::route('/staff-payroll/paid', 'POST', 'staff_payroll_paid');
         self::route('/club/memberships/(?P<id>\d+)/freeze', 'POST', 'club_membership_freeze');
         self::route('/club/memberships/(?P<id>\d+)/cancel', 'POST', 'club_membership_cancel');
         self::route('/club/memberships/(?P<id>\d+)/extend', 'POST', 'club_membership_extend');
@@ -3943,6 +3953,16 @@ class WSM_Rest_API {
         return WSM_Club_Operations::payroll_bank_accounts();
     }
 
+    public static function staff_payroll_overview($request) { return WSM_Staff_Payroll::overview_rest($request); }
+    public static function staff_payroll_employee_save($request) { return WSM_Staff_Payroll::employee_save_rest($request); }
+    public static function staff_payroll_employee_delete($request) { return WSM_Staff_Payroll::employee_delete_rest($request); }
+    public static function staff_payroll_punch($request) { return WSM_Staff_Payroll::punch_rest($request); }
+    public static function staff_payroll_punch_delete($request) { return WSM_Staff_Payroll::punch_delete_rest($request); }
+    public static function staff_payroll_rules_save($request) { return WSM_Staff_Payroll::rules_save_rest($request); }
+    public static function staff_payroll_calculate($request) { return WSM_Staff_Payroll::calculate_rest($request); }
+    public static function staff_payroll_finalize($request) { return WSM_Staff_Payroll::finalize_rest($request); }
+    public static function staff_payroll_paid($request) { return WSM_Staff_Payroll::paid_rest($request); }
+
     public static function club_membership_freeze($request) {
         return WSM_Club_Operations::freeze_membership(self::id($request), self::body($request));
     }
@@ -4267,7 +4287,13 @@ class WSM_Rest_API {
     }
 
     public static function bridge_attendance($request) {
-        return WSM_Club::ingest_events(self::body($request));
+        $payload = self::body($request);
+        $result = WSM_Club::ingest_events($payload);
+        // رخدادهای همان اثر انگشت برای حضور کارمندان نیز ثبت می‌شود (بدون تغییر رفتار ورزشکاران).
+        if (class_exists('WSM_Staff_Payroll')) {
+            try { WSM_Staff_Payroll::ingest_bridge_events($payload, WSM_Permissions::current_device_id()); } catch (Throwable $e) { if (function_exists('error_log')) { error_log('[WSM bridge attendance] staff ingest failed: ' . $e->getMessage()); } }
+        }
+        return $result;
     }
 
     /** Authenticated Bridge-only Pull adapter; serial is an identifier, not authentication. */
@@ -4392,6 +4418,10 @@ class WSM_Rest_API {
             $events[] = $event;
             $index_map[$compact_index] = $index;
             $client_ids[$index] = $client_id;
+        }
+        // اثر انگشت کارمندان (بر اساس شناسهٔ دستگاه در پروندهٔ کارمند) جدا از ورزشکاران ثبت می‌شود.
+        if ($events && class_exists('WSM_Staff_Payroll')) {
+            try { WSM_Staff_Payroll::ingest_bridge_events(array('events' => $events), $device_id); } catch (Throwable $e) { if (function_exists('error_log')) { error_log('[WSM bridge pull] staff ingest failed: ' . $e->getMessage()); } }
         }
         // The ordinary ingestion path performs eligibility and writes its own audit.
         // SMS suppression is scoped to this call and restored even on exceptions.

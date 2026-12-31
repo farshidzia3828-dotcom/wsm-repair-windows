@@ -1,0 +1,45 @@
+{
+  "gate": 1,
+  "phase": "static",
+  "passed": true,
+  "checks": {
+    "production_csp_non_null": true,
+    "dev_csp_non_null": true,
+    "production_excludes_9222": true,
+    "dev_includes_9222": true,
+    "connect_src_present": true,
+    "connect_src_no_broad_http_scheme": true,
+    "script_src_no_unsafe_inline": true,
+    "all_inline_script_hashes_declared": true,
+    "no_inline_event_handlers": true,
+    "runtime_allowed": true,
+    "debug_cdp_guard": true,
+    "no_missing_build_script_reference": true,
+    "no_unresolved_external_bin": true
+  },
+  "documents": [
+    {
+      "path": "wsm-app/dist/index.html",
+      "inline_scripts": 14,
+      "inline_handlers": 0
+    },
+    {
+      "path": "wsm-app/dist/desktop.html",
+      "inline_scripts": 5,
+      "inline_handlers": 0
+    },
+    {
+      "path": "wsm-app/dist/connect.html",
+      "inline_scripts": 1,
+      "inline_handlers": 0
+    }
+  ],
+  "inline_script_blocks": 20,
+  "required_unique_hashes": 19,
+  "declared_hashes": 19,
+  "runtime": {
+    "type": "downloadBootstrapper",
+    "silent": true
+  },
+  "connect_src": "'self' ipc: http://ipc.localhost http://127.0.0.1:8765 https://rointansupplement.ir https://api.ipify.org"
+}

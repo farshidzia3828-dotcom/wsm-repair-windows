@@ -3,7 +3,7 @@
  * Plugin Name:       مدیر فروشگاه (WP Store Manager)
  * Plugin URI:        https://rointansupplement.ir/wp-store-manager
  * Description:       مدیریت فروشگاه ووکامرس و باشگاه ورزشی با PWA فارسی، شهریه، تردد، مربیان و فروش حضوری/آنلاین.
- * Version:           2.3.0.184
+ * Version:           2.3.0.195
  * Requires at least: 5.8
  * Requires PHP:      7.4
  * Author:            WSM Team
@@ -18,6 +18,27 @@
 
 if (!defined('ABSPATH')) {
     exit;
+}
+
+// Lightweight check: is the public assistant enabled?
+if (!function_exists('wsm_public_assistant_enabled')) {
+    function wsm_public_assistant_enabled() {
+        if (!function_exists('get_option')) { return false; }
+        $raw = get_option('wsm_ai_settings', array());
+        if (!is_array($raw)) { return false; }
+        // Settings may be stored as serialized array
+        if (isset($raw['public_assistant']['enabled'])) {
+            return (bool) $raw['public_assistant']['enabled'];
+        }
+        // Try unserializing if stored as string
+        if (is_string($raw)) {
+            $dec = @unserialize($raw);
+            if (is_array($dec) && isset($dec['public_assistant']['enabled'])) {
+                return (bool) $dec['public_assistant']['enabled'];
+            }
+        }
+        return false;
+    }
 }
 
 // Worker responses must never inherit unrelated plugin/theme output or PHP notices.
@@ -278,7 +299,7 @@ if ($wsm_connect_request && !is_admin()) {
         include WSM_PATH . 'templates/connect.php';
         exit;
     }, -999);
-} elseif (is_admin() || stripos($wsm_uri, 'wsm') !== false || stripos($wsm_uri, 'athlete-portal') !== false || $wsm_wc_payment_request || defined('DOING_CRON') || defined('WP_CLI')) {
+} elseif (is_admin() || stripos($wsm_uri, 'wsm') !== false || stripos($wsm_uri, 'athlete-portal') !== false || $wsm_wc_payment_request || defined('DOING_CRON') || defined('WP_CLI') || wsm_public_assistant_enabled()) {
     $wsm_full_bootstrap_started = $wsm_profile_enabled ? microtime(true) : 0.0;
     require_once WSM_PATH . 'includes/bootstrap.php';
     if ($wsm_profile_enabled) {

@@ -6827,6 +6827,7 @@ self.addEventListener('notificationclick',event=>{const notification=event.notif
     "./variable-products.js",
     "./attendance-live-search.js",
     "./locker-management.js",
+    "./staff-payroll.js",
     "./order-cancel-controls.js",
     "./icon-192.png",
     "./icon-512.png",

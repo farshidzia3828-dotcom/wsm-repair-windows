@@ -82,7 +82,7 @@ class WSM_Club {
 
     public static function table($name) {
         global $wpdb;
-        $allowed = array('members', 'plans', 'memberships', 'membership_sessions', 'payments', 'attendance', 'staff', 'payroll', 'cash_sessions', 'financial_accounts', 'financial_ledger', 'lockers', 'locker_events', 'locker_commands', 'legacy_import_runs', 'legacy_import_map', 'hardware_compatibility', 'legacy_sales', 'legacy_sale_lines', 'legacy_records');
+        $allowed = array('members', 'plans', 'memberships', 'membership_sessions', 'payments', 'attendance', 'staff', 'payroll', 'cash_sessions', 'financial_accounts', 'financial_ledger', 'lockers', 'locker_events', 'locker_commands', 'legacy_import_runs', 'legacy_import_map', 'hardware_compatibility', 'legacy_sales', 'legacy_sale_lines', 'legacy_records', 'phonebook');
         if (!is_string($name) || !in_array($name, $allowed, true)) { return ''; }
         return $wpdb->prefix . 'wsm_club_' . $name;
     }
@@ -1592,95 +1592,108 @@ class WSM_Club {
 
     public static function delete_member($id) {
         global $wpdb;
-        $wpdb->last_error='';$row = self::fetch_member($id);
-        if(!empty($wpdb->last_error))return new WP_Error('wsm_club_member_delete_lookup_failed','خواندن پروندهٔ عضو برای حذف انجام نشد.',array('status'=>500));
-        if (!$row) {
-            return new WP_Error('wsm_club_member_missing', 'عضو باشگاه پیدا نشد.', array('status' => 404));
-        }
-        if ((string) $row->status === 'archived' && trim((string) $row->phone) === '' && trim((string) $row->email) === '') {
-            if (class_exists('WSM_Club_Operations') && method_exists('WSM_Club_Operations', 'anonymize_athlete_order_personal_data')) {
-                $retry = WSM_Club_Operations::anonymize_athlete_order_personal_data((int) $id);
-                if (is_wp_error($retry)) { return $retry; }
-            }
-            if (class_exists('WSM_Club_Operations') && method_exists('WSM_Club_Operations', 'anonymize_athlete_portal_data')) { WSM_Club_Operations::anonymize_athlete_portal_data((int) $id); }
-            if(!WSM_Athlete_Profile_Fields::store_national_id((int)$id,''))return new WP_Error('wsm_athlete_privacy_cleanup_failed','پاک‌سازی کد ملی تأیید نشد؛ حذف را دوباره اجرا کنید.',array('status'=>503));
-            return array('ok' => true, 'id' => (int) $id, 'name' => trim((string) $row->first_name . ' ' . (string) $row->last_name), 'history_retained' => true, 'already_anonymized' => true);
-        }
-        $member_id = (int) $id;
-        $display_name = trim((string) $row->first_name . ' ' . (string) $row->last_name);
-        if ($display_name === '') { $display_name = (string) $row->member_code; }
-        $display_name = function_exists('mb_substr') ? mb_substr($display_name, 0, 100, 'UTF-8') : substr($display_name, 0, 100);
+        $id = absint($id);
         $members_table = self::table('members');
-        $changes = array(
-            'first_name' => $display_name,
-            'last_name' => '',
-            'phone' => '',
-            'email' => '',
-            'card_number' => '',
-            'device_user_id' => '',
-            'birth_date' => null,
-            'gender' => '',
-            'marital_status' => '',
-            'insurance_number' => '',
-            'insurance_expiry' => null,
-            'address' => '',
-            'collection_id' => 0,
-            'sport_id' => 0,
-            'coach_id' => 0,
-            'sms_consent' => 0,
-            'notes' => '',
-            'status' => 'archived',
-            'updated_at' => self::now(),
-        );
-        if ($wpdb->query('START TRANSACTION') === false) {
-            return new WP_Error('wsm_club_member_delete_transaction_failed', 'آغاز پاک‌سازی پرونده انجام نشد؛ هیچ داده‌ای تغییر نکرد.', array('status' => 500));
-        }
+        // Serialize deletes of the same member so two concurrent requests cannot race the
+        // post-commit privacy cleanup; the waiting request then sees the anonymized row and
+        // returns the idempotent success result instead of a misleading 503.
+        $delete_lock = 'wsm_member_delete_' . $id;
         $wpdb->last_error = '';
-        $ok = $wpdb->update($members_table, $changes, array('id' => $member_id));
-        if ($ok === false || !empty($wpdb->last_error)) {
-            $wpdb->query('ROLLBACK');
-            return new WP_Error('wsm_club_member_delete_failed', 'پاک‌سازی اطلاعات شخصی عضو انجام نشد؛ سوابق تغییری نکردند.', array('status' => 500));
-        }
-        // Remove the reusable contact row so the old mobile number is not retained or reserved.
-        $phonebook = $wpdb->prefix . 'wsm_club_phonebook';
-        $wpdb->last_error = '';
-        $wpdb->delete($phonebook, array('member_id' => $member_id), array('%d'));
-        if (!empty($wpdb->last_error)) {
-            $wpdb->query('ROLLBACK');
-            return new WP_Error('wsm_club_member_phonebook_cleanup_failed', 'پاک‌سازی پیوند دفتر تلفن انجام نشد؛ تراکنش بازگردانده شد.', array('status' => 500));
-        }
-        $attendance_table = self::table('attendance');
-        $wpdb->last_error = '';
-        $attendance_clean = $wpdb->update($attendance_table, array('device_user_id' => '', 'scan_value' => ''), array('member_id' => $member_id));
-        if ($attendance_clean === false || !empty($wpdb->last_error)) {
-            $wpdb->query('ROLLBACK');
-            return new WP_Error('wsm_club_member_attendance_cleanup_failed', 'پاک‌سازی شناسه‌های شخصی از سابقهٔ تردد انجام نشد؛ تراکنش بازگردانده شد.', array('status' => 500));
-        }
-        if (class_exists('WSM_Club_Operations')) {
-            $sms_table = WSM_Club_Operations::table('sms_log');
+        $lock_state = (string) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s,10)', $delete_lock));
+        if (!empty($wpdb->last_error)) { return new WP_Error('wsm_club_member_delete_lock_failed', 'دریافت قفل حذف عضو انجام نشد؛ دوباره تلاش کنید.', array('status' => 500)); }
+        if ($lock_state !== '1') { return new WP_Error('wsm_club_member_delete_busy', 'حذف این ورزشکار هم‌اکنون در حال انجام است؛ چند لحظه بعد نتیجه را بررسی کنید.', array('status' => 409)); }
+        try {
+            $wpdb->last_error='';$row = self::fetch_member($id);
+            if(!empty($wpdb->last_error))return new WP_Error('wsm_club_member_delete_lookup_failed','خواندن پروندهٔ عضو برای حذف انجام نشد.',array('status'=>500));
+            if (!$row) {
+                return new WP_Error('wsm_club_member_missing', 'عضو باشگاه پیدا نشد.', array('status' => 404));
+            }
+            if ((string) $row->status === 'archived' && trim((string) $row->phone) === '' && trim((string) $row->email) === '') {
+                if (class_exists('WSM_Club_Operations') && method_exists('WSM_Club_Operations', 'anonymize_athlete_order_personal_data')) {
+                    $retry = WSM_Club_Operations::anonymize_athlete_order_personal_data((int) $id);
+                    if (is_wp_error($retry)) { return $retry; }
+                }
+                if (class_exists('WSM_Club_Operations') && method_exists('WSM_Club_Operations', 'anonymize_athlete_portal_data')) { WSM_Club_Operations::anonymize_athlete_portal_data((int) $id); }
+                if(!WSM_Athlete_Profile_Fields::store_national_id((int)$id,''))return new WP_Error('wsm_athlete_privacy_cleanup_failed','پاک‌سازی کد ملی تأیید نشد؛ حذف را دوباره اجرا کنید.',array('status'=>503));
+                return array('ok' => true, 'id' => (int) $id, 'name' => trim((string) $row->first_name . ' ' . (string) $row->last_name), 'history_retained' => true, 'already_anonymized' => true);
+            }
+            $member_id = (int) $id;
+            $display_name = trim((string) $row->first_name . ' ' . (string) $row->last_name);
+            if ($display_name === '') { $display_name = (string) $row->member_code; }
+            $display_name = function_exists('mb_substr') ? mb_substr($display_name, 0, 100, 'UTF-8') : substr($display_name, 0, 100);
+            $changes = array(
+                'first_name' => $display_name,
+                'last_name' => '',
+                'phone' => '',
+                'email' => '',
+                'card_number' => '',
+                'device_user_id' => '',
+                'birth_date' => null,
+                'gender' => '',
+                'marital_status' => '',
+                'insurance_number' => '',
+                'insurance_expiry' => null,
+                'address' => '',
+                'collection_id' => 0,
+                'sport_id' => 0,
+                'coach_id' => 0,
+                'sms_consent' => 0,
+                'notes' => '',
+                'status' => 'archived',
+                'updated_at' => self::now(),
+            );
+            if ($wpdb->query('START TRANSACTION') === false) {
+                return new WP_Error('wsm_club_member_delete_transaction_failed', 'آغاز پاک‌سازی پرونده انجام نشد؛ هیچ داده‌ای تغییر نکرد.', array('status' => 500));
+            }
             $wpdb->last_error = '';
-            $wpdb->update($sms_table, array('phone' => '', 'detail' => '', 'provider_ref' => ''), array('member_id' => $member_id));
+            $ok = $wpdb->update($members_table, $changes, array('id' => $member_id));
+            if ($ok === false || !empty($wpdb->last_error)) {
+                $wpdb->query('ROLLBACK');
+                return new WP_Error('wsm_club_member_delete_failed', 'پاک‌سازی اطلاعات شخصی عضو انجام نشد؛ سوابق تغییری نکردند.', array('status' => 500));
+            }
+            // Remove the reusable contact row so the old mobile number is not retained or reserved.
+            $phonebook = $wpdb->prefix . 'wsm_club_phonebook';
+            $wpdb->last_error = '';
+            $wpdb->delete($phonebook, array('member_id' => $member_id), array('%d'));
             if (!empty($wpdb->last_error)) {
                 $wpdb->query('ROLLBACK');
-                return new WP_Error('wsm_club_member_sms_cleanup_failed', 'پاک‌سازی اطلاعات تماس از گزارش پیامک انجام نشد؛ تراکنش بازگردانده شد.', array('status' => 500));
+                return new WP_Error('wsm_club_member_phonebook_cleanup_failed', 'پاک‌سازی پیوند دفتر تلفن انجام نشد؛ تراکنش بازگردانده شد.', array('status' => 500));
             }
+            $attendance_table = self::table('attendance');
+            $wpdb->last_error = '';
+            $attendance_clean = $wpdb->update($attendance_table, array('device_user_id' => '', 'scan_value' => ''), array('member_id' => $member_id));
+            if ($attendance_clean === false || !empty($wpdb->last_error)) {
+                $wpdb->query('ROLLBACK');
+                return new WP_Error('wsm_club_member_attendance_cleanup_failed', 'پاک‌سازی شناسه‌های شخصی از سابقهٔ تردد انجام نشد؛ تراکنش بازگردانده شد.', array('status' => 500));
+            }
+            if (class_exists('WSM_Club_Operations')) {
+                $sms_table = WSM_Club_Operations::table('sms_log');
+                $wpdb->last_error = '';
+                $wpdb->update($sms_table, array('phone' => '', 'detail' => '', 'provider_ref' => ''), array('member_id' => $member_id));
+                if (!empty($wpdb->last_error)) {
+                    $wpdb->query('ROLLBACK');
+                    return new WP_Error('wsm_club_member_sms_cleanup_failed', 'پاک‌سازی اطلاعات تماس از گزارش پیامک انجام نشد؛ تراکنش بازگردانده شد.', array('status' => 500));
+                }
+            }
+            if ($wpdb->query('COMMIT') === false) {
+                $wpdb->query('ROLLBACK');
+                return new WP_Error('wsm_club_member_delete_commit_failed', 'ثبت نهایی پاک‌سازی انجام نشد؛ تراکنش بازگردانده شد.', array('status' => 500));
+            }
+            if(!WSM_Athlete_Profile_Fields::store_national_id($member_id,''))return new WP_Error('wsm_athlete_privacy_cleanup_failed','پاک‌سازی کد ملی تأیید نشد؛ حذف را دوباره اجرا کنید.',array('status'=>503));
+            if (method_exists(__CLASS__, 'remove_athlete_avatar')) { self::remove_athlete_avatar($member_id); }
+            if (class_exists('WSM_Club_Operations') && method_exists('WSM_Club_Operations', 'anonymize_athlete_order_personal_data')) {
+                $order_privacy = WSM_Club_Operations::anonymize_athlete_order_personal_data($member_id);
+                if (is_wp_error($order_privacy)) { return $order_privacy; }
+            }
+            if (class_exists('WSM_Club_Operations') && method_exists('WSM_Club_Operations', 'anonymize_athlete_portal_data')) { WSM_Club_Operations::anonymize_athlete_portal_data($member_id); }
+            if (class_exists('WSM_Activity_Log')) {
+                WSM_Activity_Log::log('delete', 'club_member', $member_id, $display_name, array('status' => (string) $row->status), array('status' => 'anonymized', 'history_retained' => true), 'success');
+            }
+            self::invalidate_overview_cache();
+            return array('ok' => true, 'id' => $member_id, 'name' => $display_name, 'history_retained' => true);
+        } finally {
+            $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $delete_lock));
         }
-        if ($wpdb->query('COMMIT') === false) {
-            $wpdb->query('ROLLBACK');
-            return new WP_Error('wsm_club_member_delete_commit_failed', 'ثبت نهایی پاک‌سازی انجام نشد؛ تراکنش بازگردانده شد.', array('status' => 500));
-        }
-        if(!WSM_Athlete_Profile_Fields::store_national_id($member_id,''))return new WP_Error('wsm_athlete_privacy_cleanup_failed','پاک‌سازی کد ملی تأیید نشد؛ حذف را دوباره اجرا کنید.',array('status'=>503));
-        if (method_exists(__CLASS__, 'remove_athlete_avatar')) { self::remove_athlete_avatar($member_id); }
-        if (class_exists('WSM_Club_Operations') && method_exists('WSM_Club_Operations', 'anonymize_athlete_order_personal_data')) {
-            $order_privacy = WSM_Club_Operations::anonymize_athlete_order_personal_data($member_id);
-            if (is_wp_error($order_privacy)) { return $order_privacy; }
-        }
-        if (class_exists('WSM_Club_Operations') && method_exists('WSM_Club_Operations', 'anonymize_athlete_portal_data')) { WSM_Club_Operations::anonymize_athlete_portal_data($member_id); }
-        if (class_exists('WSM_Activity_Log')) {
-            WSM_Activity_Log::log('delete', 'club_member', $member_id, $display_name, array('status' => (string) $row->status), array('status' => 'anonymized', 'history_retained' => true), 'success');
-        }
-        self::invalidate_overview_cache();
-        return array('ok' => true, 'id' => $member_id, 'name' => $display_name, 'history_retained' => true);
     }
 
     public static function archive_member($id) {

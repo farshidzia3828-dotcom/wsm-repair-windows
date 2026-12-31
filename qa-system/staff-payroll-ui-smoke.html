@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>WSM Staff Payroll UI Smoke</title>
+<style>body{margin:0;background:#0b1220;color:#fff;font-family:Tahoma}button{font-family:Tahoma}</style>
+</head>
+<body>
+<h1 style="padding:20px">صفحهٔ آزمایش رابط کاربری</h1>
+<script>
+(function(){
+  const base = {
+    month: '2026-12', today: '2026-12-12', server_now: '2026-12-12 10:00:00',
+    rules: { sections: { men: { label:'آقایان', pool_percent:'50', split_mode:'equal' }, women: { label:'بانوان', pool_percent:'30', split_mode:'weight' } }, managers: [7] },
+    users: [{id:5,name:'مدیر کل',login:'admin',roles:['administrator']},{id:7,name:'حسابدار',login:'finance',roles:['editor']}],
+    can: { view:true, manage_employees:true, punch:true, manage_payroll:true, edit_rules:true, edit_managers:true },
+    sections: { men:{key:'men',label:'آقایان',pool_percent:'50',split_mode:'equal',revenue:'6941085',pool_amount:'3470542.5',eligible_count:2,employee_count:2,weight_total:'2',distributed:'3470542.5'}, women:{key:'women',label:'بانوان',pool_percent:'30',split_mode:'weight',revenue:'20000000',pool_amount:'6000000',eligible_count:2,employee_count:2,weight_total:'3',distributed:'6000000'} },
+    employees: [
+      { id:1, name:'علی رضایی', role:'مربی', phone:'09120000001', status:'active', section:'men', section_label:'آقایان', gender:'male', device_user_id:'101', use_fixed:1, fixed_amount:'5000000', use_hourly:1, hourly_rate:'100000', use_percent:1, pool_weight:'1', percent_sections:'', notes:'',
+        attendance:{ seconds:35100, hours:9.75, days:2, sessions:[{in:'2026-12-10 09:00:00',out:'2026-12-10 12:30:00',seconds:12600,ongoing:false},{in:'2026-12-11 09:00:00',out:'2026-12-11 11:00:00',seconds:7200,ongoing:false}], state:'outside', last_punch_at:'2026-12-11 11:00:00', last_direction:'out' },
+        salary:{ fixed_amount:'5000000', hourly_amount:'975000', percent_amount:'1735271.25', gross:'7710271.25', deductions:'100000', net:'7610271.25', work_hours:9.75, work_days:2, status:'draft', payroll_id:1, locked:false } },
+      { id:2, name:'سارا احمدی', role:'مربی بانوان', phone:'', status:'active', section:'women', section_label:'بانوان', gender:'female', device_user_id:'201', use_fixed:0, fixed_amount:'0', use_hourly:1, hourly_rate:'200000', use_percent:1, pool_weight:'2', percent_sections:'women', notes:'',
+        attendance:{ seconds:27900, hours:7.75, days:1, sessions:[{in:'2026-12-10 08:00:00',out:'2026-12-10 15:45:00',seconds:27900,ongoing:false}], state:'inside', last_punch_at:'2026-12-12 08:00:00', last_direction:'in' },
+        salary:{ fixed_amount:'0', hourly_amount:'1550000', percent_amount:'4000000', gross:'5550000', deductions:'0', net:'5550000', work_hours:7.75, work_days:1, status:'preview', payroll_id:0, locked:false } }
+    ],
+    attendance_today:{ items:[{id:9,staff_id:2,staff_name:'سارا احمدی',direction:'in',occurred_at:'2026-12-12 08:00:00',source:'manual',note:'',manual:true},{id:10,staff_id:1,staff_name:'علی رضایی',direction:'out',occurred_at:'2026-12-11 11:00:00',source:'fingerprint',note:'',manual:false}] },
+    totals:{ active_employees:2, inside_now:1, month_seconds:63000, month_hours:17.5, gross:'13260271.25', net:'13160271.25', paid:'0', final:'0', draft:'13160271.25', paid_count:0, final_count:0 }
+  };
+  window.__calls = [];
+  let data = JSON.parse(JSON.stringify(base));
+  window.WSM_APP_API = function(route, opts){
+    opts = opts || {};
+    window.__calls.push({ route: route, method: opts.method || 'GET', body: opts.body || null });
+    if (!opts.method || opts.method === 'GET') { return Promise.resolve(JSON.parse(JSON.stringify(data))); }
+    const next = JSON.parse(JSON.stringify(data));
+    if (route === 'staff-payroll/attendance') { next.notice = (opts.body.direction === 'in' ? 'ورود ' : 'خروج ') + 'ثبت شد.'; }
+    else if (route === 'staff-payroll/calculate') { next.notice = 'حقوق ماه محاسبه و ذخیره شد.'; next.employees[0].salary.status = 'draft'; }
+    else if (route === 'staff-payroll/finalize') { next.notice = opts.body.action === 'reopen' ? 'بازگشایی شد.' : 'حقوق ماه نهایی شد.'; next.employees.forEach(e => { if (!opts.body.action) e.salary.status = 'final'; }); }
+    else if (route === 'staff-payroll/paid') { next.notice = 'پرداخت ثبت شد.'; const e = next.employees.find(x => x.id === opts.body.staff_id); if (e) e.salary.status = 'paid'; }
+    else if (route === 'staff-payroll/employees') { next.notice = 'اطلاعات کارمند ذخیره شد.'; if (!opts.body.id) { next.employees.push(Object.assign({ id: 99, attendance:{ seconds:0,hours:0,days:0,sessions:[],state:'outside',last_punch_at:'' }, salary:{ fixed_amount:'0',hourly_amount:'0',percent_amount:'0',gross:'0',deductions:'0',net:'0',work_hours:0,work_days:0,status:'preview',payroll_id:0,locked:false } }, opts.body, { section_label: opts.body.section === 'women' ? 'بانوان' : (opts.body.section === 'men' ? 'آقایان' : 'عمومی') })); } }
+    else if (route === 'staff-payroll/rules') { next.notice = 'قوانین ذخیره شد.'; next.rules.sections.men.pool_percent = opts.body.sections.men.pool_percent; }
+    else if (route.indexOf('staff-payroll/attendance/') === 0) { next.notice = 'تردد حذف شد.'; }
+    data = next;
+    return Promise.resolve(JSON.parse(JSON.stringify(next)));
+  };
+})();
+</script>
+<script src="../source68/wp-store-manager/wsm-app/staff-payroll.js?v=2.3.0.184-emp2"></script>
+</body>
+</html>

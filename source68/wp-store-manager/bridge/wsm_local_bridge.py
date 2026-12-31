@@ -2518,8 +2518,6 @@ def _enumerate_windows_pnp_devices() -> tuple[list[dict], list[str]]:
         return values if multi else (values[0] if values else "")
 
     items, warnings = [], []
-    relevant_classes = {"ports", "printer", "printqueue", "bluetooth", "hidclass", "image", "camera",
-                        "biometric", "smartcardreader", "modem", "usb"}
     try:
         for index in range(4096):
             info = _SP_DEVINFO_DATA()
@@ -2542,10 +2540,8 @@ def _enumerate_windows_pnp_devices() -> tuple[list[dict], list[str]]:
             if not isinstance(hardware_ids, list):
                 hardware_ids = []
             upper_id = instance_id.upper()
-            class_key = class_name.casefold()
-            relevant_bus = upper_id.startswith(("USB\\", "USBSTOR\\", "HID\\", "BTH\\", "BTHENUM\\", "SWD\\PRINTENUM\\"))
-            if not relevant_bus and class_key not in relevant_classes:
-                continue
+            # Every present PnP node Windows reports is listed (metadata only). Only bus root
+            # hubs and composite sub-interfaces are skipped to avoid duplicates of one device.
             if "ROOT_HUB" in upper_id or "ROOT\\" == upper_id[:5] or "&MI_" in upper_id:
                 continue
             id_text = " ".join([instance_id] + hardware_ids)

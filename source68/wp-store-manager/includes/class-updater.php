@@ -108,7 +108,7 @@ class WSM_Updater {
             return;
         }
         // 2.3.0.69/2.3.0.70/2.3.0.71/2.3.0.72/2.3.0.73/2.3.0.74/2.3.0.80/2.3.0.81/2.3.0.82/2.3.0.83/2.3.0.84/2.3.0.85 are code-only workflow/QA releases; never invoke generic schema DDL.
-        if (in_array($to, array('2.3.0.69','2.3.0.70','2.3.0.71','2.3.0.72','2.3.0.73','2.3.0.74','2.3.0.80','2.3.0.81','2.3.0.82','2.3.0.83','2.3.0.84','2.3.0.85'), true) && version_compare($from, '2.3.0.16', '>=') && version_compare($from, $to, '<')) {
+        if (in_array($to, array('2.3.0.69','2.3.0.70','2.3.0.71','2.3.0.72','2.3.0.73','2.3.0.74','2.3.0.80','2.3.0.81','2.3.0.82','2.3.0.83','2.3.0.84','2.3.0.85','2.3.0.186','2.3.0.187','2.3.0.188','2.3.0.189','2.3.0.190','2.3.0.191','2.3.0.192','2.3.0.193','2.3.0.194','2.3.0.195'), true) && version_compare($from, '2.3.0.16', '>=') && version_compare($from, $to, '<')) {
             if (self::pending($from, $to)) { error_log('[WSM] code-only upgrade deferred: unexpected third-party migration needs separate review.'); return; }
             update_option(self::VERSION_OPTION, $to, false);
             return;

@@ -21,7 +21,7 @@ if (!defined('WSM_URL')) {
     define('WSM_URL', plugin_dir_url(WSM_PLUGIN_FILE));
 }
 if (!defined('WSM_VERSION')) {
-    define('WSM_VERSION', '2.3.0.184');
+    define('WSM_VERSION', '2.3.0.195');
 }
 if (!defined('WSM_DB_VERSION')) {
     define('WSM_DB_VERSION', '2.2.7');
@@ -34,6 +34,10 @@ $wsm_classes = array(
     'class-core.php',
     'class-club.php',
     'class-club-operations.php',
+    'class-staff-payroll.php',
+    'class-ai-tools.php',
+    'class-ai-assistant.php',
+    'class-ai-wp-tools.php',
     'class-activity-log.php',
     'class-devices.php',
     'class-permissions.php',
@@ -66,5 +70,7 @@ foreach ($wsm_classes as $wsm_class_file) {
 unset($wsm_classes, $wsm_class_file);
 
 WSM_Core::boot();
+WSM_Staff_Payroll::boot();
+WSM_AI_Assistant::boot();
 WSM_Reminder_Push::boot();
 WSM_Supplement_SMS::boot();

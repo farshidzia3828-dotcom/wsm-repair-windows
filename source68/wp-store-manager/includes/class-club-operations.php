@@ -12126,33 +12126,45 @@ class WSM_Club_Operations {
     /** Remove personal contact/address fields from WooCommerce orders while preserving billing names and member attribution. */
     public static function anonymize_athlete_order_personal_data($member_id) {
         $member_id = absint($member_id);
-        if (!$member_id || !function_exists('wc_get_orders')) { return true; }
-        $page = 1;
-        $meta_query = array('relation' => 'OR');
-        foreach (array('_wsm_club_member_id', '_wsm_athlete_portal_member_id', '_wsm_wallet_member_id', '_wsm_portal_shop_member_id') as $key) {
-            $meta_query[] = array('key' => $key, 'value' => (string) $member_id, 'compare' => '=');
+        if (!$member_id || !function_exists('wc_get_orders') || !function_exists('wc_get_order')) { return true; }
+        // Resolve linked order IDs straight from the meta table (one indexed lookup per meta key).
+        // The previous wc_get_orders OR meta_query over all order statuses could scan the whole
+        // meta table on large stores and push member deletion past the client timeout.
+        if (!class_exists('WSM_Util') || !method_exists('WSM_Util', 'order_ids_with_meta')) {
+            return new WP_Error('wsm_athlete_order_privacy_lookup_failed', 'خواندن سفارش‌های مرتبط برای پاک‌سازی اطلاعات تماس انجام نشد.', array('status' => 500));
         }
-        do {
+        $order_ids = array();
+        foreach (array('_wsm_club_member_id', '_wsm_athlete_portal_member_id', '_wsm_wallet_member_id', '_wsm_portal_shop_member_id') as $key) {
+            $ids = WSM_Util::order_ids_with_meta($key, (string) $member_id);
+            if (is_wp_error($ids)) {
+                return new WP_Error('wsm_athlete_order_privacy_lookup_failed', 'خواندن سفارش‌های مرتبط برای پاک‌سازی اطلاعات تماس انجام نشد.', array('status' => 500));
+            }
+            foreach ((array) $ids as $linked_id) {
+                $linked_id = absint($linked_id);
+                if ($linked_id > 0) { $order_ids[$linked_id] = true; }
+            }
+        }
+        if (!$order_ids) { return true; }
+        $allowed_statuses = array_keys(wc_get_order_statuses());
+        $setters = array('set_billing_phone', 'set_billing_email', 'set_billing_company', 'set_billing_address_1', 'set_billing_address_2', 'set_billing_city', 'set_billing_state', 'set_billing_postcode', 'set_billing_country', 'set_shipping_first_name', 'set_shipping_last_name', 'set_shipping_company', 'set_shipping_address_1', 'set_shipping_address_2', 'set_shipping_city', 'set_shipping_state', 'set_shipping_postcode', 'set_shipping_country');
+        foreach (array_keys($order_ids) as $order_id) {
             try {
-                $result = wc_get_orders(array('limit' => 100, 'page' => $page, 'paginate' => true, 'return' => 'objects', 'status' => array_keys(wc_get_order_statuses()), 'meta_query' => $meta_query));
+                $order = wc_get_order($order_id);
             } catch (Throwable $e) {
                 return new WP_Error('wsm_athlete_order_privacy_lookup_failed', 'خواندن سفارش‌های مرتبط برای پاک‌سازی اطلاعات تماس انجام نشد.', array('status' => 500));
             }
-            if (is_wp_error($result) || !is_object($result) || !isset($result->orders)) {
-                return new WP_Error('wsm_athlete_order_privacy_lookup_failed', 'خواندن سفارش‌های مرتبط برای پاک‌سازی اطلاعات تماس انجام نشد.', array('status' => 500));
+            if (!is_object($order) || !method_exists($order, 'get_type') || $order->get_type() !== 'shop_order') { continue; }
+            // Keep the original scope: only orders in a registered WooCommerce order status are cleaned.
+            $status = method_exists($order, 'get_status') ? (string) $order->get_status() : '';
+            if ($status === '' || !in_array('wc-' . $status, $allowed_statuses, true)) { continue; }
+            if (!method_exists($order, 'set_billing_phone') || !method_exists($order, 'set_billing_email')) { continue; }
+            foreach ($setters as $setter) {
+                if (method_exists($order, $setter)) { $order->{$setter}(''); }
             }
-            foreach ((array) $result->orders as $order) {
-                if (!is_object($order) || !method_exists($order, 'set_billing_phone') || !method_exists($order, 'set_billing_email')) { continue; }
-                foreach (array('set_billing_phone', 'set_billing_email', 'set_billing_company', 'set_billing_address_1', 'set_billing_address_2', 'set_billing_city', 'set_billing_state', 'set_billing_postcode', 'set_billing_country', 'set_shipping_first_name', 'set_shipping_last_name', 'set_shipping_company', 'set_shipping_address_1', 'set_shipping_address_2', 'set_shipping_city', 'set_shipping_state', 'set_shipping_postcode', 'set_shipping_country') as $setter) {
-                    if (method_exists($order, $setter)) { $order->{$setter}(''); }
-                }
-                try { $order->save(); } catch (Throwable $e) {
-                    return new WP_Error('wsm_athlete_order_privacy_save_failed', 'پاک‌سازی اطلاعات تماس یکی از سفارش‌ها انجام نشد؛ بررسی مدیر لازم است.', array('status' => 500));
-                }
+            try { $order->save(); } catch (Throwable $e) {
+                return new WP_Error('wsm_athlete_order_privacy_save_failed', 'پاک‌سازی اطلاعات تماس یکی از سفارش‌ها انجام نشد؛ بررسی مدیر لازم است.', array('status' => 500));
             }
-            $total_pages = max(1, (int) ($result->max_num_pages ?? 1));
-            $page++;
-        } while ($page <= $total_pages);
+        }
         return true;
     }
 

@@ -65,6 +65,11 @@ $tables = array(
     $wpdb->prefix . 'wsm_club_financial_ledger',
     $wpdb->prefix . 'wsm_club_financial_accounts',
 
+    // کارمندان، حضور با اثر انگشت و حقوق ماهانه (ماژول افزودنی).
+    $wpdb->prefix . 'wsm_emp_profiles',
+    $wpdb->prefix . 'wsm_emp_attendance',
+    $wpdb->prefix . 'wsm_emp_payroll',
+
     // Legacy table copied into wsm_club_financial_ledger by older-version migrations.
     $wpdb->prefix . 'wsm_club_finance',
 );

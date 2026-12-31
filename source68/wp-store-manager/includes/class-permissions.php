@@ -533,6 +533,11 @@ class WSM_Permissions {
         // WordPress versions may expose either the concrete URL or the registered regex.
         $route = str_replace('(?P<id>\d+)', '0', $route);
         $method = strtoupper((string) $request->get_method());
+        // کارمندان/حضور/حقوق: احراز هویت انجام شده و مجوز دقیق در خود callback بررسی می‌شود
+        // (از جمله «چه کسی حقوق را مشخص می‌کند» که در تنظیمات ماژول تعیین می‌شود).
+        if (strpos($route, '/staff-payroll/') === 0) { return null; }
+        if (strpos($route, '/ai-assistant/') === 0) { return null; }
+        if (strpos($route, '/ai-admin/') === 0) { return null; }
 
         if ($route === '/sync/bulk') {
             return $method === 'POST' ? array('club.pos.create', 'club.members.manage', 'orders.change_status', 'club.sms.send', 'club.sms.bulk_send', 'club.sms.manage', 'settings.edit', 'club.settings.manage') : false;

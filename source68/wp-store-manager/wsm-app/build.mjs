@@ -10,7 +10,7 @@ try {
   // staging root so output cannot overwrite input or delete runtime files.
   const files = ['connect.html','desktop.html','club.html','manifest.json',
     'dexie-4.4.6.min.js','icon-192.png','icon-512.png','ui-unified.css',
-    'ui-unified-charts.js','settings-workspace.js','buffet-header.js','variable-products.js','attendance-live-search.js','locker-management.js','order-cancel-controls.js','diagnostics.js','fonts'];
+    'ui-unified-charts.js','settings-workspace.js','buffet-header.js','variable-products.js','attendance-live-search.js','locker-management.js','staff-payroll.js','order-cancel-controls.js','diagnostics.js','fonts'];
   for (const file of files) await cp(join(appRoot, file), join(stage, file), { recursive: true });
   await cp(join(appRoot, 'build-source/index.html'), join(stage, 'index.html'));
   // The recovered UI entry imports the checked-in active bundle from assets/.
