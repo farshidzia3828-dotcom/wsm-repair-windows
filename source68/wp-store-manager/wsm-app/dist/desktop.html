@@ -210,7 +210,7 @@
     .desktop.is-attendance-view #app-frame{display:block!important;width:100%!important;max-width:100%!important;height:100%!important;border:0!important}
     /* Club views render their own unified header inside the app frame. Hide the shell's second header; retain a floating global-menu control on mobile. */
     /* Keep the club workspace in the second grid row after removing the duplicate shell header. */
-    .desktop.club-content-active{grid-template-rows:0 minmax(0,1fr)!important}
+    .desktop.club-content-active{grid-template-rows:48px minmax(0,1fr)!important}
     .desktop.club-content-active .workspace{grid-row:2}
     .desktop.club-content-active .topbar{display:none!important}
     /* Keep the real site-wide sidebar control available above the club workspace on desktop. */
@@ -222,7 +222,7 @@
     @media(max-width:760px){
       /* Keep the global hamburger in a real, in-flow mobile header on club routes. A fixed button
          inside the zero-sized topbar can inherit an offset containing block and leave the viewport. */
-      .desktop.club-content-active{grid-template-rows:calc(58px + env(safe-area-inset-top)) minmax(0,1fr)!important}
+      .desktop.club-content-active{grid-template-rows:48px minmax(0,1fr)!important}
       .desktop.club-content-active .topbar{display:flex!important;position:relative!important;grid-row:1!important;width:100%!important;height:calc(58px + env(safe-area-inset-top))!important;min-height:calc(58px + env(safe-area-inset-top))!important;padding:env(safe-area-inset-top) 10px 0!important;border-bottom:1px solid var(--line)!important;overflow:visible!important;background:rgba(20,26,44,.78)!important;box-shadow:none!important}
       .desktop.club-content-active .topbar>*:not(#mobile-menu){display:none!important}
       .desktop.club-content-active #mobile-menu{display:grid!important;position:static!important;inset:auto!important;z-index:120!important;width:44px!important;height:44px!important;flex:none!important}
@@ -335,7 +335,7 @@ button,input{font-family:inherit}button:focus-visible{outline:2px solid #A5B4FC;
 <style id="wsm-global-header-actions-style">.topbar .global-header-icon{position:relative;flex:none;min-width:44px;min-height:44px}.topbar .global-header-icon[hidden],.topbar .global-header-badge[hidden]{display:none!important}.topbar .global-header-icon.is-pending{color:#ff4d61!important;background:#ff3b4f29!important;border-color:#ff3b4f80!important}.topbar .global-header-badge{position:absolute;top:-6px;right:-5px;min-width:17px;padding:0 3px;border-radius:10px;background:#ef3340;color:#fff;font:700 11px/17px Tahoma;text-align:center}@media(max-width:760px){.topbar .global-header-icon{width:44px!important;height:44px!important;min-width:44px!important}}@media(max-width:480px){.topbar{gap:3px!important}.topbar .brand{flex:0 0 auto!important;min-width:0!important}.topbar .brand-copy{display:none!important}.topbar .wsm-sync-status{min-width:0!important;max-width:76px!important;overflow:hidden}.topbar .wsm-sync-label{max-width:40px!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}</style>
 <style id="wsm-ui-2324-desktop">.nav-icon svg{width:18px!important;height:18px!important}@media(max-width:760px){.nav-label,.nav-description,.group-title,.sidebar-hint,.search-box input,.brandmark,.wsm-sync-status,.wsm-sync-label{font-size:12px!important}}
 /* Shared buffet entry must survive club/POS/attendance's compact shell. */
-.desktop.club-content-active{grid-template-rows:calc(58px + env(safe-area-inset-top)) minmax(0,1fr)!important}
+.desktop.club-content-active{grid-template-rows:48px minmax(0,1fr)!important}
 .desktop.club-content-active .topbar{display:flex!important;position:relative!important;grid-row:1!important;inset:auto!important;top:0!important;right:0!important;width:100%!important;height:calc(58px + env(safe-area-inset-top))!important;min-height:58px!important;padding:env(safe-area-inset-top) 12px 0!important;gap:8px!important;border-bottom:1px solid var(--line)!important;background:#141a2c!important;box-sizing:border-box!important;z-index:130!important}
 .desktop.club-content-active .topbar #global-buffet:not([hidden]){display:inline-flex!important;align-items:center;justify-content:center}
 .desktop.club-content-active .topbar .topbar-spacer{display:block!important;flex:1!important}
