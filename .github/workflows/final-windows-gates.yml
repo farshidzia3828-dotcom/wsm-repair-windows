@@ -9,6 +9,7 @@ on:
 permissions:
   contents: read
   id-token: write
+  checks: write
 
 env:
   EVIDENCE: ${{ github.workspace }}\parity-evidence
@@ -739,6 +740,49 @@ jobs:
           name: verified-release-zip
           path: releases/wp-store-manager-2.3.0.184-cache-race-hardening.zip
           if-no-files-found: error
+
+      - name: Publish public gate diagnostic check run
+        if: failure()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Artifacts and job logs need repository admin rights to download.
+          # Publish the failure diagnostics as a check run so the failure reason
+          # is readable from the public checks API without any secret value.
+          $parts = @()
+          $candidates = @(
+            'R26-WINDOWS-DIAGNOSTIC-SUMMARY.md',
+            'BLOCKED-0.md','BLOCKED-1.md','BLOCKED-2.md','BLOCKED-3.md','BLOCKED-4.md','BLOCKED-5.md','BLOCKED-6.md','BLOCKED-7.md',
+            'r23-preflight\gate-2-preflight.json',
+            'r23-preflight\r26-offset-analysis.json',
+            'r23-preflight\capture.log',
+            'webview2-runtime.json',
+            'gate-1.json','gate-2.json','gate-3.json','gate-4.json','gate-5.json','gate-6.json'
+          )
+          foreach ($rel in $candidates) {
+            $p = Join-Path $env:EVIDENCE $rel
+            if (Test-Path $p) {
+              $content = Get-Content $p -Raw -ErrorAction SilentlyContinue
+              if ($content -and $content.Length -gt 6000) { $content = $content.Substring([Math]::Max(0, $content.Length - 6000)) }
+              $parts += "## $rel`n``````text`n$content`n```````n"
+            }
+          }
+          $text = ($parts -join "`n")
+          if ($text.Length -gt 60000) { $text = $text.Substring($text.Length - 60000) }
+          $payload = @{
+            name='WSM QA gate diagnostics'
+            head_sha="$env:GITHUB_SHA"
+            status='completed'
+            conclusion='neutral'
+            output=@{ title="Run $env:GITHUB_RUN_ID failure diagnostics"; summary='Failure diagnostics published from parity-evidence files (no secrets).'; text=$text }
+          } | ConvertTo-Json -Depth 6
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          try {
+            Invoke-RestMethod -Uri "https://api.github.com/repos/$env:GITHUB_REPOSITORY/check-runs" -Method Post -Headers $headers -Body $payload -ContentType 'application/json' | Out-Null
+          } catch {
+            Write-Host "Diagnostic check run could not be published: $($_.Exception.Message)"
+          }
 
       - name: Upload evidence
         if: always()
