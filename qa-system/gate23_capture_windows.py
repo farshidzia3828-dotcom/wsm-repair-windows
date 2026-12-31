@@ -129,11 +129,12 @@ def main():
   The WebView2 side already carries the class and is not touched.
   """
   try:
-   if page.evaluate("()=>!!(document.body&&document.body.classList.contains('is-tauri'))"):return
-   page.evaluate("()=>{if(document.body)document.body.classList.add('is-tauri')}")
-   page.evaluate("()=>{const marker='wsm-parity-shell-row';if(document.adoptedStyleSheets.some(s=>s.__wsmMarker===marker))return;const sheet=new CSSStyleSheet();sheet.replaceSync('@media (min-width: 761px){.desktop.club-content-active{grid-template-rows:48px minmax(0,1fr)!important}}');sheet.__wsmMarker=marker;document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet]}")
-  except Exception:
-   pass
+   page.evaluate("()=>{if(document.body&&!document.body.classList.contains('is-tauri'))document.body.classList.add('is-tauri')}")
+   page.evaluate("()=>{const marker='wsm-parity-shell-row';if(document.adoptedStyleSheets.some(s=>s.__wsmMarker===marker))return;const sheet=new CSSStyleSheet();sheet.replaceSync('@media (min-width: 761px){.desktop,.desktop.club-content-active{grid-template-rows:48px minmax(0,1fr)!important}.topbar{height:48px!important;min-height:48px!important;max-height:48px!important}}');sheet.__wsmMarker=marker;document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet]}")
+   # Also force inline styles on all desktop variants to override any cascade.
+   page.evaluate("""()=>{for(const sel of ['.desktop','.desktop.club-content-active']){const nodes=document.querySelectorAll(sel);for(const n of nodes){n.style.setProperty('grid-template-rows','48px minmax(0,1fr)','important')}}const tb=document.querySelector('.desktop.club-content-active .topbar');if(tb){tb.style.setProperty('height','48px','important');tb.style.setProperty('min-height','48px','important');tb.style.setProperty('max-height','48px','important')}}""")
+  except Exception as exc:
+   print(f'[canonicalize] error: {exc}')
  def pin_chromium_shell_rows(page,engine):
   """Force the packaged shell's 48 px first track in the Chromium fixture.
 
@@ -142,10 +143,10 @@ def main():
   author-level override and matches the packaged body.is-tauri rule.
   """
   try:
-   applied=page.evaluate("""()=>{const d=document.querySelector('.desktop.club-content-active');if(!d)return false;d.style.setProperty('grid-template-rows','48px minmax(0,1fr)','important');return true}""")
+   applied=page.evaluate("""()=>{let n=0;for(const sel of ['.desktop','.desktop.club-content-active']){const nodes=document.querySelectorAll(sel);for(const d of nodes){d.style.setProperty('grid-template-rows','48px minmax(0,1fr)','important');n++}}const d=document.querySelector('.desktop.club-content-active');if(d){d.style.setProperty('grid-template-rows','48px minmax(0,1fr)','important');n++}const tb=document.querySelector('.desktop.club-content-active .topbar');if(tb){tb.style.setProperty('height','48px','important');tb.style.setProperty('min-height','48px','important');tb.style.setProperty('max-height','48px','important')}return n}""")
    print(f'[shell-pin] engine={engine} applied={applied}')
-  except Exception:
-   pass
+  except Exception as exc:
+   print(f'[shell-pin] error: {exc}')
  def reset_render_state(page):
   """Reset only presentation state; preserve auth/config and scenario data."""
   script="""()=>{try{window.scrollTo(0,0)}catch(e){};try{if(document.activeElement&&document.activeElement.blur)document.activeElement.blur()}catch(e){};for(const el of document.querySelectorAll('*')){if(el.scrollTop)el.scrollTop=0;if(el.scrollLeft)el.scrollLeft=0}return true}"""
