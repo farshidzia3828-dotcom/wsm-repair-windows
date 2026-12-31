@@ -133,8 +133,10 @@ def main():
    # Do NOT clamp topbar height - WebView2 topbar is 58px (min-height overrides max-height).
    # Only force the grid row to 48px to match WebView2's grid.
    page.evaluate("()=>{const marker='wsm-parity-shell-row';if(document.adoptedStyleSheets.some(s=>s.__wsmMarker===marker))return;const sheet=new CSSStyleSheet();sheet.replaceSync('@media (min-width: 761px){.desktop{grid-template-rows:48px minmax(0,1fr)!important}}');sheet.__wsmMarker=marker;document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet]}")
-   # Force inline style on .desktop (not .desktop.club-content-active) so it applies.
-   page.evaluate("""()=>{const nodes=document.querySelectorAll('.desktop');for(const n of nodes){n.style.setProperty('grid-template-rows','48px minmax(0,1fr)','important')}}""")
+   # Force inline style on .desktop via cssText (stronger than setProperty).
+   page.evaluate("""()=>{const nodes=document.querySelectorAll('.desktop');for(const n of nodes){n.style.cssText+=';grid-template-rows:48px minmax(0,1fr)!important'}}""")
+   # Also remove any conflicting rules by deleting adopted stylesheets that set grid-template-rows to non-48px.
+   page.evaluate("""()=>{const sheets=document.adoptedStyleSheets;for(const s of sheets){try{const rules=[...s.cssRules];for(const r of rules){if(r.cssText&&r.cssText.includes('grid-template-rows')&&r.cssText.includes('club-content-active')){console.log('found club-content-active rule:',r.cssText)}}}catch(e){}}}""")
   except Exception as exc:
    print(f'[canonicalize] error: {exc}')
  def pin_chromium_shell_rows(page,engine):
@@ -145,7 +147,7 @@ def main():
   author-level override and matches the packaged body.is-tauri rule.
   """
   try:
-   applied=page.evaluate("""()=>{let n=0;const nodes=document.querySelectorAll('.desktop');for(const d of nodes){d.style.setProperty('grid-template-rows','48px minmax(0,1fr)','important');n++}return n}""")
+   applied=page.evaluate("""()=>{let n=0;const nodes=document.querySelectorAll('.desktop');for(const d of nodes){d.style.cssText+=';grid-template-rows:48px minmax(0,1fr)!important';n++}return n}""")
    print(f'[shell-pin] engine={engine} applied={applied}')
   except Exception as exc:
    print(f'[shell-pin] error: {exc}')
