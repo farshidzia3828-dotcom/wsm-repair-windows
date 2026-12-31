@@ -757,6 +757,7 @@ jobs:
             'r23-preflight\gate-2-preflight.json',
             'r23-preflight\r26-offset-analysis.json',
             'r23-preflight\capture.log',
+            'r23-preflight\gate23-runtime-environment.json',
             'webview2-runtime.json',
             'gate-1.json','gate-2.json','gate-3.json','gate-4.json','gate-5.json','gate-6.json'
           )

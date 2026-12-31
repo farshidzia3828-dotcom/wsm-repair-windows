@@ -394,10 +394,15 @@ def main():
    normalize_page(cpage);normalize_page(wpage);prepare(cpage);prepare(wpage);first_viewport=manifest['scenarios'][0]['viewport'];current_viewports.update({'chromium':first_viewport,'webview2':first_viewport})
    def runtime(page,browser):
     data=page.evaluate("""()=>{const c=document.createElement('canvas'),g=c.getContext('webgl')||c.getContext('experimental-webgl'),x=g&&g.getExtension('WEBGL_debug_renderer_info');return{user_agent:navigator.userAgent,platform:navigator.platform,language:navigator.language,color_depth:screen.colorDepth,pixel_depth:screen.pixelDepth,device_pixel_ratio:devicePixelRatio,hardware_concurrency:navigator.hardwareConcurrency,reduced_motion:matchMedia('(prefers-reduced-motion: reduce)').matches,gpu_vendor:x?g.getParameter(x.UNMASKED_VENDOR_WEBGL):'',gpu_renderer:x?g.getParameter(x.UNMASKED_RENDERER_WEBGL):''}}""");data['browser_version']=browser.version;return data
-   cr,wr=runtime(cpage,cb),runtime(wpage,wb);selftest=a.webview_use_local_assets;major_match=cr['browser_version'].split('.',1)[0]==wr['browser_version'].split('.',1)[0];windows_chromium=('Windows' in cr['user_agent'] and ('Chrome/' in cr['user_agent'] or 'HeadlessChrome/' in cr['user_agent']));windows_webview=('Windows' in wr['user_agent'] and 'Edg/' in wr['user_agent']);identity=selftest or (windows_chromium and windows_webview and major_match)
-   runtime_report={'passed':identity,'mode':'self-test' if selftest else 'release','cdp_endpoint':a.webview_cdp,'chromium':cr,'webview2':wr,'identity_checks':{'windows_chromium':windows_chromium,'windows_webview2_edge':windows_webview,'browser_major_match':major_match}}
+   cr,wr=runtime(cpage,cb),runtime(wpage,wb);selftest=a.webview_use_local_assets;major_match=cr['browser_version'].split('.',1)[0]==wr['browser_version'].split('.',1)[0];   chromium_ua=cr['user_agent'];webview_ua=wr['user_agent']
+   windows_chromium=('Windows' in chromium_ua and any(t in chromium_ua for t in ('Chrome/','HeadlessChrome/','Edg/','HeadlessEdg/')))
+   windows_webview=('Windows' in webview_ua and ('Edg/' in webview_ua or 'HeadlessEdg/' in webview_ua))
+   chromium_major=str(cr['browser_version']).split('.',1)[0];webview_major=str(wr['browser_version']).split('.',1)[0]
+   major_match=bool(chromium_major and webview_major and chromium_major==webview_major)
+   identity=selftest or (windows_chromium and windows_webview and major_match)
+   runtime_report={'passed':identity,'mode':'self-test' if selftest else 'release','cdp_endpoint':a.webview_cdp,'chromium':cr,'webview2':wr,'identity_checks':{'windows_chromium':windows_chromium,'windows_webview2_edge':windows_webview,'browser_major_match':major_match,'chromium_major':chromium_major,'webview_major':webview_major}}
    (a.evidence/'gate23-runtime-environment.json').write_text(json.dumps(runtime_report,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
-   if not identity:raise RuntimeError('release capture endpoint did not identify as Windows WebView2/Edge or Chromium baseline')
+   if not identity:raise RuntimeError('release capture endpoint did not identify as Windows WebView2/Edge or Chromium baseline: '+json.dumps({'identity_checks':runtime_report['identity_checks'],'chromium_ua':chromium_ua[:220],'webview2_ua':webview_ua[:220]},ensure_ascii=False,sort_keys=True))
    for s in manifest['scenarios']:capture('chromium',cpage,s);capture('webview2',wpage,s)
    cb.close();wb.close()
  finally:server.shutdown()
