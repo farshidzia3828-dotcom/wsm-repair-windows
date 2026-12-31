@@ -81,25 +81,84 @@ jobs:
           New-Item -ItemType Directory -Force $env:EVIDENCE | Out-Null
           Set-Content "$env:EVIDENCE\BLOCKED-0.md" -Value "# RELEASE BLOCKED — Gate 0`n`nThe immutable source baseline could not be created." -Encoding utf8
 
-      - name: Inventory installed WebView2 Runtime
+      - name: Install or verify WebView2 Runtime (official Microsoft source)
         id: gate1_webview_inventory
         shell: pwsh
         run: |
           $roots = @(
             'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients',
             'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients',
-            'HKCU:\Software\Microsoft\EdgeUpdate\Clients'
+            'HKCU:\Software\Microsoft\EdgeUpdate\Clients',
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeWebView\Clients',
+            'HKLM:\SOFTWARE\Microsoft\EdgeWebView\Clients'
           )
-          $found = foreach ($root in $roots) {
-            if (-not (Test-Path $root)) { continue }
-            foreach ($key in Get-ChildItem $root) {
-              $v=Get-ItemProperty $key.PSPath
-              if ("$($v.name) $($v.ap)" -match 'WebView2') { [ordered]@{ registry=$key.Name; version=$v.pv; name=$v.name } }
+          $appRoots = @(
+            "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application",
+            "$env:ProgramFiles\Microsoft\EdgeWebView\Application"
+          )
+          function Get-WebView2Runtime {
+            $items = @()
+            foreach ($base in $appRoots) {
+              if (-not (Test-Path $base)) { continue }
+              foreach ($dir in @(Get-ChildItem $base -Directory -ErrorAction SilentlyContinue)) {
+                $exe = Join-Path $dir.FullName 'msedgewebview2.exe'
+                if (Test-Path $exe) {
+                  $items += [ordered]@{ source='filesystem'; path=$dir.FullName; executable=$exe; version=$dir.Name; name='Microsoft Edge WebView2 Runtime' }
+                }
+              }
             }
+            foreach ($root in $roots) {
+              if (-not (Test-Path $root)) { continue }
+              foreach ($key in @(Get-ChildItem $root -ErrorAction SilentlyContinue)) {
+                $v = Get-ItemProperty $key.PSPath -ErrorAction SilentlyContinue
+                if ("$($v.name) $($v.ap)" -match 'WebView2') {
+                  $items += [ordered]@{ source='registry'; registry=$key.Name; version=$v.pv; name=$v.name }
+                }
+              }
+            }
+            return $items
           }
-          @{ found=[bool]$found; runtimes=@($found) } | ConvertTo-Json -Depth 8 |
-            Set-Content "$env:EVIDENCE\webview2-runtime.json" -Encoding utf8
-          if (-not $found) { throw 'WebView2 Runtime was not found on the Windows gate host' }
+          function Test-MicrosoftSignature([string]$file, [string]$label) {
+            $sig = Get-AuthenticodeSignature $file
+            $trusted = $sig.Status -eq 'Valid' -and $sig.SignerCertificate -and $sig.SignerCertificate.Subject -match 'Microsoft Corporation'
+            if (-not $trusted) { throw "$label is not validly signed by Microsoft Corporation" }
+            return $sig
+          }
+          $installedNow = $false
+          $installerRecord = $null
+          $found = @(Get-WebView2Runtime)
+          if ($found.Count -eq 0) {
+            # The windows-2025 runner image can ship without the Evergreen WebView2
+            # Runtime. Install it from Microsoft's official Evergreen Standalone
+            # Installer x64 link, verify signer and exit code, then re-inventory.
+            $installer = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebView2RuntimeSetup.exe'
+            $sourceUrl = 'https://go.microsoft.com/fwlink/?linkid=2124701'
+            Invoke-WebRequest -Uri $sourceUrl -OutFile $installer -UseBasicParsing -MaximumRedirection 10
+            $installerSig = Test-MicrosoftSignature $installer 'WebView2 Evergreen Standalone Installer'
+            if (-not $installerSig.TimeStamperCertificate) { throw 'WebView2 installer signature is not timestamped' }
+            $proc = Start-Process -FilePath $installer -ArgumentList '/silent','/install' -Wait -PassThru
+            $installerRecord = [ordered]@{ source_url=$sourceUrl; file=$installer; sha256=(Get-FileHash $installer -Algorithm SHA256).Hash.ToLower(); signature=$installerSig.Status.ToString(); signer=$installerSig.SignerCertificate.Subject; timestamp_present=[bool]$installerSig.TimeStamperCertificate; exit_code=$proc.ExitCode }
+            if ($proc.ExitCode -notin @(0,3010)) { throw "WebView2 installer failed with exit code $($proc.ExitCode)" }
+            $installedNow = $true
+            $found = @(Get-WebView2Runtime)
+          }
+          if ($found.Count -eq 0) { throw 'WebView2 Runtime was not found on the Windows gate host after official installation' }
+          $primary = $found | Where-Object { $_.executable } | Select-Object -First 1
+          if (-not $primary) { throw 'WebView2 Runtime is registered but msedgewebview2.exe could not be located' }
+          $exeSig = Test-MicrosoftSignature $primary.executable 'WebView2 runtime executable'
+          [ordered]@{
+            passed=$true
+            found=$true
+            installed_from_official_source=$installedNow
+            version=[string]$primary.version
+            path=[string]$primary.path
+            executable=[string]$primary.executable
+            executable_sha256=(Get-FileHash $primary.executable -Algorithm SHA256).Hash.ToLower()
+            executable_signature=$exeSig.Status.ToString()
+            executable_signer=$exeSig.SignerCertificate.Subject
+            installer=$installerRecord
+            runtimes=@($found)
+          } | ConvertTo-Json -Depth 8 | Set-Content "$env:EVIDENCE\webview2-runtime.json" -Encoding utf8
 
       - name: Gate 1 static security audit
         id: gate1_static
