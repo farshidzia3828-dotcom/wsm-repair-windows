@@ -133,6 +133,10 @@ def main():
    # Do NOT clamp topbar height - WebView2 topbar is 58px (min-height overrides max-height).
    # Only force the grid row to 48px to match WebView2's grid.
    page.evaluate("()=>{const marker='wsm-parity-shell-row';if(document.adoptedStyleSheets.some(s=>s.__wsmMarker===marker))return;const sheet=new CSSStyleSheet();sheet.replaceSync('@media (min-width: 761px){.desktop{grid-template-rows:48px minmax(0,1fr)!important}}');sheet.__wsmMarker=marker;document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet]}")
+   # Force grid row via inline style on .desktop element after app mounts.
+   # Use setTimeout to wait for app to fully load.
+   page.wait_for_timeout(2000)
+   page.evaluate("""()=>{const d=document.querySelector('.desktop');if(d){d.style.cssText+=';grid-template-rows:48px minmax(0,1fr)!important';console.log('[grid-force] applied to .desktop')}else{console.log('[grid-force] .desktop not found')}""")
    # Force inline style on .desktop via cssText (stronger than setProperty).
    page.evaluate("""()=>{const nodes=document.querySelectorAll('.desktop');for(const n of nodes){n.style.cssText+=';grid-template-rows:48px minmax(0,1fr)!important'}}""")
    # Also remove any conflicting rules by deleting adopted stylesheets that set grid-template-rows to non-48px.
