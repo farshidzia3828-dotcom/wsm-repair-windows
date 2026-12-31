@@ -27,3 +27,8 @@ Round-3 report: qa-system/artifacts/live-audit-2.3.0.195-round3.md
 - WP 5.8.10 at /tmp/wp58/wordpress with scan script /tmp/wp58/check_wp58.php.
 - Browser QA helper: qa-system/live-qa-helper.js (inject via page.addScriptTag; super-admin login username/password live in the tab's sessionStorage only; created via admin.php?page=wsm-employees employee_save).
 - Public check-run diagnostics: `GET https://api.github.com/repos/farshidzia3828-dotcom/wsm-repair-windows/commits/<sha>/check-runs` then `/check-runs/<id>`; artifacts download 401 and job logs 403 anonymously.
+
+## Round 4 progress
+- Public diagnostic check run for run 53023351957 (head bda2e0e) is readable (check run 164184850818): failing pair `1024x768/02-club-dashboard` best offset dx=0 dy=2 (aligned mean abs error 0.2238 vs 3.3030, ratio 0.0678); 3/4 pairs exact.
+- The public check-run text truncated the summary to its tail, so per-pair geometry was missing. Added `qa-system/publish_r26_failure_detail.py` (read-only compact failing-pair geometry/capture/offset extractor) and the workflow now publishes it first plus the summary head. Next run's check run will expose topbar/workspace/shellInsets/positionChains for the failing pair.
+- GitHub artifact download still needs user sign-in in the cloud browser (artifact 18352773053 / 18353263146, run 53023351957).

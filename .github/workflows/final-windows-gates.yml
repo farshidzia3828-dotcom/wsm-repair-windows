@@ -770,6 +770,12 @@ jobs:
           # Publish the failure diagnostics as a check run so the failure reason
           # is readable from the public checks API without any secret value.
           $parts = @()
+          $failureDetail = Join-Path $env:EVIDENCE 'R26-FAILURE-DETAIL.txt'
+          python "$env:GITHUB_WORKSPACE\qa-system\publish_r26_failure_detail.py" --evidence "$env:EVIDENCE" --output "$failureDetail" | Out-Null
+          if (Test-Path $failureDetail) {
+            $detail = Get-Content $failureDetail -Raw -ErrorAction SilentlyContinue
+            if ($detail) { $parts += "## R26-FAILURE-DETAIL.txt`n``````text`n$detail`n```````n" }
+          }
           $candidates = @(
             'R26-WINDOWS-DIAGNOSTIC-SUMMARY.md',
             'BLOCKED-0.md','BLOCKED-1.md','BLOCKED-2.md','BLOCKED-3.md','BLOCKED-4.md','BLOCKED-5.md','BLOCKED-6.md','BLOCKED-7.md',
@@ -784,7 +790,9 @@ jobs:
             $p = Join-Path $env:EVIDENCE $rel
             if (Test-Path $p) {
               $content = Get-Content $p -Raw -ErrorAction SilentlyContinue
-              if ($content -and $content.Length -gt 6000) { $content = $content.Substring([Math]::Max(0, $content.Length - 6000)) }
+              if ($rel -eq 'R26-WINDOWS-DIAGNOSTIC-SUMMARY.md') {
+                if ($content -and $content.Length -gt 8000) { $content = $content.Substring(0, 8000) }
+              } elseif ($content -and $content.Length -gt 6000) { $content = $content.Substring([Math]::Max(0, $content.Length - 6000)) }
               $parts += "## $rel`n``````text`n$content`n```````n"
             }
           }
