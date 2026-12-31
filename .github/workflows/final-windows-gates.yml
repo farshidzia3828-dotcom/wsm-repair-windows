@@ -125,13 +125,26 @@ jobs:
             if (-not $trusted) { throw "$label is not validly signed by Microsoft Corporation" }
             return $sig
           }
+          function Get-Major([string]$v) { $p = $v -split '\.'; if ($p.Count -ge 1 -and $p[0] -match '^\d+$') { return [int]$p[0] } return 0 }
+          function Select-Primary($items) {
+            $withExe = @($items | Where-Object { $_.executable })
+            return ($withExe | Sort-Object { [version]$_.version } -Descending | Select-Object -First 1)
+          }
+          $edgeCandidates = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe")
+          $edgeExe = $edgeCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          $edgeVersion = if ($edgeExe) { (Get-Item $edgeExe).VersionInfo.ProductVersion } else { '' }
+          $edgeMajor = Get-Major $edgeVersion
           $installedNow = $false
           $installerRecord = $null
           $found = @(Get-WebView2Runtime)
-          if ($found.Count -eq 0) {
-            # The windows-2025 runner image can ship without the Evergreen WebView2
-            # Runtime. Install it from Microsoft's official Evergreen Standalone
-            # Installer x64 link, verify signer and exit code, then re-inventory.
+          $primary = Select-Primary $found
+          $runtimeMajor = if ($primary) { Get-Major ([string]$primary.version) } else { 0 }
+          # Gate 2/3 compare Chromium-baseline screenshots against the WebView2 runtime
+          # and require the same engine major version. The windows-2025 runner image
+          # can ship without the runtime, or with a stale runtime that lags the
+          # installed Edge. Update it from Microsoft's official Evergreen Standalone
+          # Installer x64, verify signer, timestamp and exit code, then re-inventory.
+          if ($found.Count -eq 0 -or $runtimeMajor -ne $edgeMajor) {
             $installer = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebView2RuntimeSetup.exe'
             $sourceUrl = 'https://go.microsoft.com/fwlink/?linkid=2124701'
             Invoke-WebRequest -Uri $sourceUrl -OutFile $installer -UseBasicParsing -MaximumRedirection 10
@@ -142,13 +155,13 @@ jobs:
             if ($proc.ExitCode -notin @(0,3010)) { throw "WebView2 installer failed with exit code $($proc.ExitCode)" }
             $installedNow = $true
             $found = @(Get-WebView2Runtime)
+            $primary = Select-Primary $found
+            $runtimeMajor = if ($primary) { Get-Major ([string]$primary.version) } else { 0 }
           }
-          if ($found.Count -eq 0) { throw 'WebView2 Runtime was not found on the Windows gate host after official installation' }
-          $primary = $found | Where-Object { $_.executable } | Select-Object -First 1
-          if (-not $primary) { throw 'WebView2 Runtime is registered but msedgewebview2.exe could not be located' }
+          if ($found.Count -eq 0 -or -not $primary) { throw 'WebView2 Runtime was not found on the Windows gate host after official installation' }
           $exeSig = Test-MicrosoftSignature $primary.executable 'WebView2 runtime executable'
           [ordered]@{
-            passed=$true
+            passed=($runtimeMajor -eq $edgeMajor)
             found=$true
             installed_from_official_source=$installedNow
             version=[string]$primary.version
@@ -157,9 +170,15 @@ jobs:
             executable_sha256=(Get-FileHash $primary.executable -Algorithm SHA256).Hash.ToLower()
             executable_signature=$exeSig.Status.ToString()
             executable_signer=$exeSig.SignerCertificate.Subject
+            edge_executable=[string]$edgeExe
+            edge_version=[string]$edgeVersion
+            runtime_major=$runtimeMajor
+            edge_major=$edgeMajor
+            major_match=($runtimeMajor -eq $edgeMajor)
             installer=$installerRecord
             runtimes=@($found)
           } | ConvertTo-Json -Depth 8 | Set-Content "$env:EVIDENCE\webview2-runtime.json" -Encoding utf8
+          if ($runtimeMajor -ne $edgeMajor) { Write-Host "WebView2 runtime major $runtimeMajor still differs from Edge major $edgeMajor after official update; Gate 2/3 identity check will report this." }
 
       - name: Gate 1 static security audit
         id: gate1_static
