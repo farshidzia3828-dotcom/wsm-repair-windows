@@ -2,6 +2,9 @@ name: Final Windows Tauri Release Gates
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - freebuff/4231df14f9d7d9ab76871e54
 
 permissions:
   contents: read

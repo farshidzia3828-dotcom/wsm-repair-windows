@@ -17,10 +17,11 @@ function update_option($k,$v,$a=null){ $GLOBALS['fake_options'][$k]=$v; return t
 function get_current_user_id(){ return (int)$GLOBALS['fake_uid']; }
 function current_user_can($c){ return (bool)$GLOBALS['fake_admin']; }
 function sanitize_text_field($v){ return trim(strip_tags((string)$v)); }
+function sanitize_key($v){ return preg_replace('/[^a-z0-9_\-]/','', strtolower((string)$v)); }
 function sanitize_textarea_field($v){ return trim(strip_tags((string)$v)); }
 function wp_generate_uuid4(){ return 'uuid-'.mt_rand(100000,999999); }
 function wp_json_encode($v){ return json_encode($v, JSON_UNESCAPED_UNICODE); }
-function get_userdata($id){ $u = new stdClass(); $u->ID=(int)$id; $u->display_name='کاربر '.$id; $u->user_login='user'.$id; $u->roles=array('editor'); return $u; }
+function get_userdata($id){ $u = new stdClass(); $u->ID=(int)$id; $u->display_name='کاربر '.$id; $u->user_login='user'.$id; $u->roles=in_array((int)$id, array(5,7,8), true) ? array('wsm_staff') : array('subscriber'); $u->allcaps=array(); return $u; }
 function get_users($args=array()){ $out=array(); foreach(array(5,7,8) as $id){ $out[]=get_userdata($id); } return $out; }
 function wc_get_price_decimals(){ return 2; }
 function get_user_meta($id,$k='',$single=false){ return ''; }
@@ -32,7 +33,7 @@ function rest_sanitize_boolean($v){ return (bool)$v; }
 class WP_Error { private $c; private $m; private $d; public function __construct($c='',$m='',$d=array()){ $this->c=$c; $this->m=$m; $this->d=$d; } public function get_error_code(){ return $this->c; } public function get_error_message(){ return $this->m; } public function get_error_data(){ return $this->d; } }
 class WSM_Club { public static function table($n){ return 'wp_wsm_club_'.$n; } public static function invalidate_overview_cache(){} }
 class WSM_Activity_Log { public static $logs=array(); public static function log($a,$e,$id,$name,$b='',$af='',$r='success'){ self::$logs[]=array($a,$e,$id,$name); return true; } }
-class WSM_Permissions { public static function has_current_permission($p){ return false; } public static function user_permissions_record($id){ return null; } }
+class WSM_Permissions { public static function has_current_permission($p){ return false; } public static function user_permissions_record($id){ return null; } public static function presets(){ return array('super_admin'=>array('label'=>'مدیر کل'),'staff'=>array('label'=>'کارمند')); } }
 class FakeRequest {
   private $body; private $params;
   public function __construct($body=array(), $params=array()){ $this->body=$body; $this->params=$params; }
@@ -184,8 +185,12 @@ ok($saved===0, 'bridge retry is idempotent');
 
 // 4) rules: men 50% equal ; women 30% weight ; managers = [7]
 $GLOBALS['fake_admin'] = true; $GLOBALS['fake_uid'] = 5;
+// a real WP user that is not an app employee must not be accepted as payroll manager
+$r = WSM_Staff_Payroll::rules_save_rest(req(array('month'=>'2026-12','managers'=>array(9))));
+ok(errcode($r)==='wsm_emp_manager_invalid', 'non-employee cannot be selected as payroll manager', errcode($r));
+$GLOBALS['fake_options']['wsm_emp_payroll_rules'] = array();
 $r = WSM_Staff_Payroll::rules_save_rest(req(array('month'=>'2026-12','sections'=>array('men'=>array('pool_percent'=>'50','split_mode'=>'equal'),'women'=>array('pool_percent'=>'30','split_mode'=>'weight')),'managers'=>array(7))));
-ok(is_array($r), 'rules saved');
+ok(is_array($r), 'rules saved', is_wp_error($r)?$r->get_error_code():'');
 ok($GLOBALS['fake_options']['wsm_emp_payroll_rules']['sections']['men']['pool_percent']==='50', 'men pool percent stored 50');
 ok($r['sections']['men']['pool_amount']==='3470542.5', 'men pool amount = 3,470,542.5', $r['sections']['men']['pool_amount']);
 ok($r['sections']['women']['pool_amount']==='6000000', 'women pool amount = 6,000,000', $r['sections']['women']['pool_amount']);
