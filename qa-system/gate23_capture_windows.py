@@ -130,9 +130,11 @@ def main():
   """
   try:
    page.evaluate("()=>{if(document.body&&!document.body.classList.contains('is-tauri'))document.body.classList.add('is-tauri')}")
-   page.evaluate("()=>{const marker='wsm-parity-shell-row';if(document.adoptedStyleSheets.some(s=>s.__wsmMarker===marker))return;const sheet=new CSSStyleSheet();sheet.replaceSync('@media (min-width: 761px){.desktop,.desktop.club-content-active{grid-template-rows:48px minmax(0,1fr)!important}.topbar{height:48px!important;min-height:48px!important;max-height:48px!important}}');sheet.__wsmMarker=marker;document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet]}")
-   # Also force inline styles on all desktop variants to override any cascade.
-   page.evaluate("""()=>{for(const sel of ['.desktop','.desktop.club-content-active']){const nodes=document.querySelectorAll(sel);for(const n of nodes){n.style.setProperty('grid-template-rows','48px minmax(0,1fr)','important')}}const tb=document.querySelector('.desktop.club-content-active .topbar');if(tb){tb.style.setProperty('height','48px','important');tb.style.setProperty('min-height','48px','important');tb.style.setProperty('max-height','48px','important')}}""")
+   # Do NOT clamp topbar height - WebView2 topbar is 58px (min-height overrides max-height).
+   # Only force the grid row to 48px to match WebView2's grid.
+   page.evaluate("()=>{const marker='wsm-parity-shell-row';if(document.adoptedStyleSheets.some(s=>s.__wsmMarker===marker))return;const sheet=new CSSStyleSheet();sheet.replaceSync('@media (min-width: 761px){.desktop{grid-template-rows:48px minmax(0,1fr)!important}}');sheet.__wsmMarker=marker;document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet]}")
+   # Force inline style on .desktop (not .desktop.club-content-active) so it applies.
+   page.evaluate("""()=>{const nodes=document.querySelectorAll('.desktop');for(const n of nodes){n.style.setProperty('grid-template-rows','48px minmax(0,1fr)','important')}}""")
   except Exception as exc:
    print(f'[canonicalize] error: {exc}')
  def pin_chromium_shell_rows(page,engine):
@@ -143,7 +145,7 @@ def main():
   author-level override and matches the packaged body.is-tauri rule.
   """
   try:
-   applied=page.evaluate("""()=>{let n=0;for(const sel of ['.desktop','.desktop.club-content-active']){const nodes=document.querySelectorAll(sel);for(const d of nodes){d.style.setProperty('grid-template-rows','48px minmax(0,1fr)','important');n++}}const d=document.querySelector('.desktop.club-content-active');if(d){d.style.setProperty('grid-template-rows','48px minmax(0,1fr)','important');n++}const tb=document.querySelector('.desktop.club-content-active .topbar');if(tb){tb.style.setProperty('height','48px','important');tb.style.setProperty('min-height','48px','important');tb.style.setProperty('max-height','48px','important')}return n}""")
+   applied=page.evaluate("""()=>{let n=0;const nodes=document.querySelectorAll('.desktop');for(const d of nodes){d.style.setProperty('grid-template-rows','48px minmax(0,1fr)','important');n++}return n}""")
    print(f'[shell-pin] engine={engine} applied={applied}')
   except Exception as exc:
    print(f'[shell-pin] error: {exc}')
